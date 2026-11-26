@@ -1,0 +1,35 @@
+# JobCraft AI — Design System & Engineering Standards
+
+Adapted from `~/.gemini/GEMINI.md` for a high-clarity job-post intake, ATS alignment audit, and application-packet workspace.
+
+## 1. Domain Classification
+- **Domain:** Job-post parsing (LinkedIn/Facebook/web/pasted text), ATS keyword alignment, and application packet studio.
+- **Posture:** Structured technical workbench — neutral slate-paper surfaces, crisp borders, high-contrast cobalt-ink primary actions, and scannable `tabular-nums` alignment metrics.
+
+## 2. 60-30-10 Color Palette (WCAG AA >= 4.5:1)
+- **60% Dominant Surfaces:**
+  - `--bg-canvas`: `#F8F9FA` (slate-paper canvas)
+  - `--bg-surface`: `#FFFFFF` (cards, parsed intake panels, packet previews)
+- **30% Structural Surfaces & Borders:**
+  - `--bg-subtle`: `#EEF1F4` (segmented tab wells, secondary blocks)
+  - `--border-subtle`: `#DCE1E7`
+  - `--border-strong`: `#C2CBD5`
+  - `--text-primary`: `#111827`
+  - `--text-secondary`: `#374151`
+  - `--text-muted`: `#4B5563`
+- **10% Single Primary Accent + Semantic Tokens:**
+  - `--accent-primary`: `#1D4ED8` (cobalt-ink)
+  - `--accent-hover`: `#1E40AF`
+  - `--accent-soft`: `#EFF6FF`
+  - `--success`: `#15803D` / `--success-bg`: `#ECFDF5`
+  - `--warning`: `#B45309` / `--warning-bg`: `#FFFBEB`
+  - `--danger`: `#B91C1C` / `--danger-bg`: `#FEF2F2`
+
+## 3. Typography, Spacing & Motion
+- **Font Pairing:** `Plus Jakarta Sans` (UI, headings, prose) + `JetBrains Mono` (skills tags, Markdown/LaTeX previews, `tabular-nums` metrics).
+- **Spacing:** Strict 4px/8px grid (`4, 8, 12, 16, 24, 32px`), consistent `8px` and `12px` border radii, `lucide-react` icons.
+- **Motion Stack:** `<MotionConfig reducedMotion="user">` + `@media (prefers-reduced-motion: reduce)`, `app/template.tsx` keyed by `usePathname()`, `ScrollProgress` (`useScroll` + `useSpring`), `Reveal` (`viewport={{ once: true, amount: "some" }}`), `SegmentedTabs` (`layoutId`, `stiffness: 400, damping: 31`), and smooth `240ms` `Accordion` disclosures.
+
+## 4. Anti-Slop Rules & Verification
+- Zero purple/blue mesh gradients, glowing neon borders, floating blobs, emojis in headings/buttons, `"Lorem ipsum"`, fake personas, or fabricated resume facts.
+- Browser verification mandatory at `1440x900` and `390x844` with zero console/hydration errors and zero horizontal overflow.

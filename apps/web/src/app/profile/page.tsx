@@ -1,0 +1,560 @@
+'use client';
+
+import type { CandidateProfile, VerifiedProject } from '@jobcraft/shared';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  AlertCircle,
+  ArrowRight,
+  Building2,
+  CheckCircle2,
+  ExternalLink,
+  FileText,
+  FolderGit2,
+  Github,
+  GraduationCap,
+  Loader2,
+  Star,
+  Upload,
+} from 'lucide-react';
+import Link from 'next/link';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { Accordion } from '@/components/motion/Accordion';
+import { Reveal } from '@/components/motion/Reveal';
+import { SegmentedTabs } from '@/components/motion/SegmentedTabs';
+import { fetchProfile, ingestProfile } from '@/lib/api';
+
+type EvidenceTab = 'projects' | 'experience' | 'education';
+
+export default function CandidateProfilePage() {
+  const [profile, setProfile] = useState<CandidateProfile | null>(null);
+  const [loadingProfile, setLoadingProfile] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+
+  const [githubUsername, setGithubUsername] = useState('niloykm');
+  const [repoUrlsText, setRepoUrlsText] = useState('');
+  const [resumeText, setResumeText] = useState('');
+  const [fullNameOverride, setFullNameOverride] = useState('');
+  const [emailOverride, setEmailOverride] = useState('');
+
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<EvidenceTab>('projects');
+
+  useEffect(() => {
+    let active = true;
+    fetchProfile()
+      .then((loaded) => {
+        if (!active) return;
+        if (loaded) {
+          setProfile(loaded);
+          if (loaded.githubUsername) setGithubUsername(loaded.githubUsername);
+          if (loaded.rawResumeText) setResumeText(loaded.rawResumeText);
+        }
+      })
+      .catch(() => {
+        // ignore startup check
+      })
+      .finally(() => {
+        if (active) setLoadingProfile(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function runIngest(overrideUsername?: string) {
+    setError(null);
+    setStatusMessage(null);
+    setWarnings([]);
+    setSubmitting(true);
+
+    try {
+      const repoUrls = repoUrlsText
+        .split(/[\n,]+/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+
+      const response = await ingestProfile({
+        githubUsername: (overrideUsername ?? githubUsername).trim() || undefined,
+        resumeText: resumeText.trim() || undefined,
+        repoUrls: repoUrls.length > 0 ? repoUrls : undefined,
+        fullName: fullNameOverride.trim() || undefined,
+        email: emailOverride.trim() || undefined,
+      });
+
+      setProfile(response.profile);
+      setWarnings(response.warnings);
+      setStatusMessage(
+        `Ingested ${response.profile.skills.length} verified skills and ${response.profile.projects.length} projects.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to ingest profile');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    void runIngest();
+  }
+
+  function handleFileUpload(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setResumeText(reader.result);
+        setStatusMessage(`Loaded "${file.name}" into editor. Click Ingest Evidence to parse.`);
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  return (
+    <div className="space-y-8">
+      <section className="flex flex-col gap-4 border-b border-[var(--border-subtle)] pb-6 sm:flex-row sm:items-end sm:justify-between">
+        <div className="max-w-2xl space-y-2">
+          <p className="font-mono text-xs font-medium uppercase tracking-wider text-[var(--accent-primary)]">
+            Step 2 — Grounded Candidate Evidence
+          </p>
+          <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)] sm:text-3xl">
+            Resume &amp; GitHub Verification Store
+          </h1>
+          <p className="text-sm text-[var(--text-secondary)]">
+            Ground every tailored resume, cover letter, and email draft in your real resume history and public GitHub repositories.
+          </p>
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={() => {
+              setGithubUsername('niloykm');
+              void runIngest('niloykm');
+            }}
+            className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
+          >
+            <Github className="h-4 w-4 text-[var(--accent-primary)]" />
+            <span>Load niloykm GitHub</span>
+          </button>
+
+          {profile && (
+            <Link
+              href="/"
+              className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent-primary)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--accent-hover)]"
+            >
+              <span>Intake Job Post</span>
+              <ArrowRight className="h-4 w-4" />
+            </Link>
+          )}
+        </div>
+      </section>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <Reveal className="lg:col-span-5">
+          <form
+            onSubmit={handleSubmit}
+            className="space-y-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5"
+          >
+            <div>
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                Candidate Inputs
+              </h2>
+              <p className="mt-1 text-xs text-[var(--text-muted)]">
+                Supports plain text, Markdown, and LaTeX (<code className="font-mono">.tex</code>) resumes plus public GitHub repos.
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="profile-github"
+                className="block text-sm font-medium text-[var(--text-primary)]"
+              >
+                GitHub Username or URL
+              </label>
+              <div className="relative">
+                <Github className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+                <input
+                  id="profile-github"
+                  type="text"
+                  value={githubUsername}
+                  onChange={(e) => setGithubUsername(e.target.value)}
+                  placeholder="niloykm"
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-2 pr-3 pl-9 text-sm text-[var(--text-primary)]"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="profile-resume"
+                  className="block text-sm font-medium text-[var(--text-primary)]"
+                >
+                  Resume Text / Markdown / LaTeX
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Upload File</span>
+                  <input
+                    type="file"
+                    accept=".txt,.md,.tex,.latex"
+                    onChange={handleFileUpload}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
+              <textarea
+                id="profile-resume"
+                rows={9}
+                value={resumeText}
+                onChange={(e) => setResumeText(e.target.value)}
+                placeholder="Paste your resume text or upload a .tex / .md / .txt file..."
+                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 font-mono text-xs leading-relaxed text-[var(--text-primary)]"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="profile-repos"
+                className="block text-sm font-medium text-[var(--text-primary)]"
+              >
+                Explicit Repository URLs (optional)
+              </label>
+              <textarea
+                id="profile-repos"
+                rows={2}
+                value={repoUrlsText}
+                onChange={(e) => setRepoUrlsText(e.target.value)}
+                placeholder="https://github.com/niloykm/NexusOps"
+                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 font-mono text-xs text-[var(--text-primary)]"
+              />
+            </div>
+
+            <Accordion title="Optional Contact Overrides">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <input
+                  type="text"
+                  value={fullNameOverride}
+                  onChange={(e) => setFullNameOverride(e.target.value)}
+                  placeholder="Full Name override"
+                  aria-label="Full Name override"
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-sm text-[var(--text-primary)]"
+                />
+                <input
+                  type="email"
+                  value={emailOverride}
+                  onChange={(e) => setEmailOverride(e.target.value)}
+                  placeholder="Email override"
+                  aria-label="Email override"
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-sm text-[var(--text-primary)]"
+                />
+              </div>
+            </Accordion>
+
+            {error && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-[var(--danger)]/25 bg-[var(--danger-bg)] p-3 text-xs text-[var(--danger)]"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            {statusMessage && (
+              <div className="flex items-start gap-2 rounded-lg border border-[var(--success)]/25 bg-[var(--success-bg)] p-3 text-xs text-[var(--success)]">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{statusMessage}</span>
+              </div>
+            )}
+
+            {warnings.length > 0 && (
+              <div className="space-y-1 rounded-lg border border-[var(--warning)]/25 bg-[var(--warning-bg)] p-3 text-xs text-[var(--warning)]">
+                {warnings.map((w) => (
+                  <p key={w}>{w}</p>
+                ))}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--accent-primary)] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
+            >
+              {submitting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Ingesting Evidence...</span>
+                </>
+              ) : (
+                <>
+                  <FileText className="h-4 w-4" />
+                  <span>Ingest Evidence</span>
+                </>
+              )}
+            </button>
+          </form>
+        </Reveal>
+
+        <div className="min-w-0 lg:col-span-7">
+          {loadingProfile ? (
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 text-center text-sm text-[var(--text-muted)]">
+              Loading stored candidate evidence...
+            </div>
+          ) : !profile ? (
+            <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-8">
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                No Verified Profile Loaded Yet
+              </h2>
+              <p className="mt-2 text-sm text-[var(--text-secondary)]">
+                Click &ldquo;Load niloykm GitHub&rdquo; or paste your resume on the left to build your verified evidence graph.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-5">
+              <Reveal>
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+                  <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                    <div>
+                      <h2 className="text-xl font-bold text-[var(--text-primary)]">
+                        {profile.fullName}
+                      </h2>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-secondary)]">
+                        {profile.email && <span>{profile.email}</span>}
+                        {profile.location && <span>{profile.location}</span>}
+                        {profile.githubUrl && (
+                          <a
+                            href={profile.githubUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 font-medium text-[var(--accent-primary)] hover:underline"
+                          >
+                            <Github className="h-3.5 w-3.5" />
+                            <span>@{profile.githubUsername}</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 text-center">
+                      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5">
+                        <div className="tabular-nums font-mono text-base font-bold">
+                          {profile.skills.length}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)]">Skills</div>
+                      </div>
+                      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5">
+                        <div className="tabular-nums font-mono text-base font-bold">
+                          {profile.projects.length}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)]">Projects</div>
+                      </div>
+                      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5">
+                        <div className="tabular-nums font-mono text-base font-bold">
+                          {profile.experiences.length}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)]">Roles</div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {profile.summary && (
+                    <p className="mt-4 border-t border-[var(--border-subtle)] pt-3 text-sm text-[var(--text-secondary)]">
+                      {profile.summary}
+                    </p>
+                  )}
+
+                  <div className="mt-4 flex flex-wrap gap-1.5">
+                    {profile.skills.map((skill) => (
+                      <span
+                        key={skill}
+                        className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1 font-mono text-xs text-[var(--text-primary)]"
+                      >
+                        {skill}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </Reveal>
+
+              <SegmentedTabs
+                layoutId="candidate-evidence-tabs"
+                ariaLabel="Verified evidence categories"
+                value={activeTab}
+                onChange={setActiveTab}
+                options={[
+                  {
+                    value: 'projects',
+                    label: 'Projects',
+                    count: profile.projects.length,
+                  },
+                  {
+                    value: 'experience',
+                    label: 'Experience',
+                    count: profile.experiences.length,
+                  },
+                  {
+                    value: 'education',
+                    label: 'Education',
+                    count: profile.education.length,
+                  },
+                ]}
+              />
+
+              <AnimatePresence mode="wait">
+                <motion.div
+                  key={activeTab}
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                  className="space-y-3"
+                >
+                  {activeTab === 'projects' &&
+                    profile.projects.map((proj) => (
+                      <ProjectCard key={proj.id} project={proj} />
+                    ))}
+
+                  {activeTab === 'experience' &&
+                    (profile.experiences.length === 0 ? (
+                      <EmptyBox text="No work experience entries parsed yet. Paste or upload your resume to include experience." />
+                    ) : (
+                      profile.experiences.map((exp) => (
+                        <div
+                          key={exp.id}
+                          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
+                        >
+                          <div className="flex flex-wrap items-baseline justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <Building2 className="h-4 w-4 text-[var(--accent-primary)]" />
+                              <h3 className="text-sm font-semibold">
+                                {exp.role} — {exp.company}
+                              </h3>
+                            </div>
+                            {exp.period && (
+                              <span className="tabular-nums font-mono text-xs text-[var(--text-muted)]">
+                                {exp.period}
+                              </span>
+                            )}
+                          </div>
+                          <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-[var(--text-secondary)]">
+                            {exp.bullets.map((b, idx) => (
+                              <li key={`${exp.id}-${idx}`}>{b}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))
+                    ))}
+
+                  {activeTab === 'education' &&
+                    (profile.education.length === 0 ? (
+                      <EmptyBox text="No education entries parsed yet. Paste or upload your resume to include education." />
+                    ) : (
+                      profile.education.map((edu) => (
+                        <div
+                          key={edu.id}
+                          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
+                        >
+                          <div className="flex items-center gap-2">
+                            <GraduationCap className="h-4 w-4 text-[var(--accent-primary)]" />
+                            <h3 className="text-sm font-semibold">{edu.degree}</h3>
+                          </div>
+                          <p className="mt-1 text-sm text-[var(--text-secondary)]">
+                            {edu.institution} {edu.period ? `(${edu.period})` : ''}
+                          </p>
+                        </div>
+                      ))
+                    ))}
+                </motion.div>
+              </AnimatePresence>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ProjectCard({ project }: { project: VerifiedProject }) {
+  return (
+    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <FolderGit2 className="h-4 w-4 text-[var(--accent-primary)]" />
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+            {project.name}
+          </h3>
+          <span className="rounded bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+            {project.source}
+          </span>
+        </div>
+        <div className="flex items-center gap-3 text-xs text-[var(--text-muted)]">
+          {typeof project.stars === 'number' && (
+            <span className="tabular-nums inline-flex items-center gap-1 font-mono">
+              <Star className="h-3.5 w-3.5" />
+              {project.stars}
+            </span>
+          )}
+          {project.url && (
+            <a
+              href={project.url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 font-medium text-[var(--accent-primary)] hover:underline"
+            >
+              <span>Repo</span>
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          )}
+        </div>
+      </div>
+      <p className="mt-2 text-sm text-[var(--text-secondary)]">{project.description}</p>
+      {project.technologies.length > 0 && (
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          {project.technologies.map((t) => (
+            <span
+              key={t}
+              className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]"
+            >
+              {t}
+            </span>
+          ))}
+        </div>
+      )}
+      {(project.highlights.length > 0 || project.readmeExcerpt) && (
+        <div className="mt-3">
+          <Accordion title="Highlights & README Excerpt">
+            <div className="space-y-2 text-xs">
+              {project.highlights.length > 0 && (
+                <ul className="list-disc space-y-1 pl-4">
+                  {project.highlights.map((item, idx) => (
+                    <li key={`${project.id}-h-${idx}`}>{item}</li>
+                  ))}
+                </ul>
+              )}
+              {project.readmeExcerpt && (
+                <p className="rounded-lg bg-[var(--bg-canvas)] p-2.5 font-mono text-[11px]">
+                  {project.readmeExcerpt}
+                </p>
+              )}
+            </div>
+          </Accordion>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function EmptyBox({ text }: { text: string }) {
+  return (
+    <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-6 text-sm text-[var(--text-muted)]">
+      {text}
+    </div>
+  );
+}

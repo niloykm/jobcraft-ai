@@ -1,0 +1,168 @@
+export interface VerifiedProject {
+  id: string;
+  name: string;
+  source: 'github' | 'resume' | 'merged';
+  url?: string;
+  description: string;
+  highlights: string[];
+  technologies: string[];
+  stars?: number;
+  language?: string;
+  updatedAt?: string;
+  readmeExcerpt?: string;
+}
+
+export interface VerifiedExperience {
+  id: string;
+  role: string;
+  company: string;
+  period: string;
+  location?: string;
+  bullets: string[];
+}
+
+export interface VerifiedEducation {
+  id: string;
+  degree: string;
+  institution: string;
+  period: string;
+  details?: string;
+}
+
+export interface CandidateProfile {
+  id: string;
+  fullName: string;
+  email?: string;
+  phone?: string;
+  location?: string;
+  githubUsername?: string;
+  githubUrl?: string;
+  links: string[];
+  summary: string;
+  skills: string[];
+  experiences: VerifiedExperience[];
+  projects: VerifiedProject[];
+  education: VerifiedEducation[];
+  rawResumeText?: string;
+  updatedAt: string;
+}
+
+export interface IngestProfileRequest {
+  resumeText?: string;
+  githubUsername?: string;
+  repoUrls?: string[];
+  fullName?: string;
+  email?: string;
+}
+
+export interface IngestProfileResponse {
+  profile: CandidateProfile;
+  warnings: string[];
+}
+
+export type IntakePlatform = 'linkedin' | 'facebook' | 'web' | 'pasted';
+
+export type UrlFetchStatus =
+  | 'not_provided'
+  | 'ok'
+  | 'blocked'
+  | 'login_wall'
+  | 'thin_html'
+  | 'timeout'
+  | 'invalid_url';
+
+export type WorkMode = 'remote' | 'hybrid' | 'onsite' | 'unspecified';
+
+export interface JobIntakeRequest {
+  sourceUrl?: string;
+  pastedText?: string;
+  manualTitle?: string;
+  manualCompany?: string;
+}
+
+export interface AtsMatchBreakdown {
+  fitScore: number;
+  atsReadinessScore: number;
+  matchedSkills: string[];
+  adjacentSkills: string[];
+  missingRequiredSkills: string[];
+  missingNiceToHaveSkills: string[];
+  formattingNotes: string[];
+}
+
+export interface ParsedJobPost {
+  id: string;
+  createdAt: string;
+  sourceUrl?: string;
+  platform: IntakePlatform;
+  urlStatus: UrlFetchStatus;
+  urlNotice?: string;
+  title: string;
+  company: string;
+  location: string;
+  workMode: WorkMode;
+  requiredSkills: string[];
+  niceToHaveSkills: string[];
+  responsibilities: string[];
+  applicationEmail?: string;
+  applicationLink?: string;
+  applicationInstructions?: string;
+  rawText: string;
+  extractionMode: 'gemini' | 'deterministic';
+  atsPreview?: AtsMatchBreakdown;
+}
+
+export interface PromptAnswer {
+  prompt: string;
+  answer: string;
+}
+
+export interface GenerateApplicationRequest {
+  jobId?: string;
+  job?: ParsedJobPost;
+  profile?: CandidateProfile;
+}
+
+export interface UpdateApplicationRequest {
+  tailoredMarkdown?: string;
+  coverLetter?: string;
+  shortPitch?: string;
+  emailSubject?: string;
+  emailBody?: string;
+}
+
+export interface ApplicationPacket {
+  id: string;
+  jobId: string;
+  createdAt: string;
+  updatedAt: string;
+  jobTitle: string;
+  company: string;
+  location: string;
+  workMode: WorkMode;
+  sourceUrl?: string;
+  applicationEmail?: string;
+  applicationLink?: string;
+  generationMode: 'gemini' | 'deterministic';
+  modelUsed?: string;
+  ats: AtsMatchBreakdown;
+  tailoredSummary: string;
+  tailoredMarkdown: string;
+  tailoredPlainText: string;
+  tailoredLatex: string;
+  coverLetter: string;
+  shortPitch: string;
+  emailSubject: string;
+  emailBody: string;
+  promptChecklist: PromptAnswer[];
+  groundingNotes: string[];
+}
+
+export interface HealthResponse {
+  status: 'ok';
+  geminiConfigured: boolean;
+  extractionModel: string;
+  generationModel: string;
+  githubTokenConfigured: boolean;
+  timestamp: string;
+}

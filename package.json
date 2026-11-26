@@ -1,0 +1,13 @@
+{
+  "name": "jobcraft-ai",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Full-stack job intake (pasted JD, LinkedIn, Facebook URL), ATS alignment breakdown, and application-ready kit generator.",
+  "scripts": {
+    "build:shared": "pnpm --filter @jobcraft/shared build",
+    "build": "pnpm build:shared && pnpm --filter @jobcraft/api build && pnpm --filter @jobcraft/web build",
+    "typecheck": "pnpm build:shared && pnpm --filter @jobcraft/api typecheck && pnpm --filter @jobcraft/web typecheck",
+    "dev:api": "pnpm --filter @jobcraft/api dev",
+    "dev:web": "pnpm --filter @jobcraft/web dev"
+  }
+}
