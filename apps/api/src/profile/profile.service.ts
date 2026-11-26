@@ -83,34 +83,80 @@ export class ProfileService {
 
     if (isPdf) {
       const unpdf = (await (Function('return import("unpdf")')() as Promise<{
-        extractText: (
-          data: Uint8Array,
-          opts?: { mergePages?: boolean }
-        ) => Promise<{ text: string | string[]; totalPages?: number }>;
+        getDocumentProxy: (data: Uint8Array) => Promise<{
+          numPages: number;
+          getPage: (n: number) => Promise<{
+            getTextContent: () => Promise<{
+              items: Array<{ str?: string; transform?: number[]; width?: number }>;
+            }>;
+          }>;
+          destroy: () => Promise<void>;
+        }>;
       }>));
-      const result = await unpdf.extractText(new Uint8Array(file.buffer), {
-        mergePages: true,
-      });
-      const rawText =
-        typeof result.text === 'string'
-          ? result.text
-          : Array.isArray(result.text)
-            ? result.text.join('\n\n')
-            : '';
-      const text = normalize(rawText);
-
-      if (!text) {
-        throw new BadRequestException(
-          'No selectable text found in this PDF (it may be a scanned image). Please export a text-based PDF or paste your resume text.'
-        );
+      const pdf = await unpdf.getDocumentProxy(new Uint8Array(file.buffer));
+      try {
+        const pageTexts: string[] = [];
+        for (let pageNum = 1; pageNum <= pdf.numPages; pageNum += 1) {
+          const page = await pdf.getPage(pageNum);
+          const content = await page.getTextContent();
+          const runs: Array<{ x: number; y: number; width: number; str: string }> = [];
+          for (const item of content.items) {
+            if (!item.str || !item.str.trim()) continue;
+            const transform = Array.isArray(item.transform) ? item.transform : [];
+            runs.push({
+              x: typeof transform[4] === 'number' ? transform[4] : 0,
+              y: typeof transform[5] === 'number' ? transform[5] : 0,
+              width: typeof item.width === 'number' ? item.width : 0,
+              str: item.str,
+            });
+          }
+          runs.sort((a, b) => b.y - a.y || a.x - b.x);
+          const rows: Array<{
+            y: number;
+            runs: Array<{ x: number; y: number; width: number; str: string }>;
+          }> = [];
+          for (const run of runs) {
+            const last = rows[rows.length - 1];
+            if (last && Math.abs(last.y - run.y) <= 3.5) last.runs.push(run);
+            else rows.push({ y: run.y, runs: [run] });
+          }
+          const lines = rows
+            .map((row) => {
+              row.runs.sort((a, b) => a.x - b.x);
+              let line = '';
+              let prevEnd = 0;
+              for (let i = 0; i < row.runs.length; i += 1) {
+                const r = row.runs[i];
+                if (!r) continue;
+                if (i > 0) {
+                  const gap = r.x - prevEnd;
+                  if (gap > 1.5 && !line.endsWith(' ') && !r.str.startsWith(' ')) {
+                    line += ' ';
+                  }
+                }
+                line += r.str;
+                prevEnd = r.x + r.width;
+              }
+              return line.replace(/\s+/g, ' ').trim();
+            })
+            .filter(Boolean);
+          if (lines.length > 0) pageTexts.push(lines.join('\n'));
+        }
+        const text = normalize(pageTexts.join('\n\n'));
+        if (!text) {
+          throw new BadRequestException(
+            'No selectable text found in this PDF (it may be a scanned image). Please export a text-based PDF or paste your resume text.'
+          );
+        }
+        return {
+          filename,
+          text,
+          pageCount: pdf.numPages,
+          charCount: text.length,
+        };
+      } finally {
+        await pdf.destroy();
       }
-
-      return {
-        filename,
-        text,
-        pageCount: result.totalPages ?? 1,
-        charCount: text.length,
-      };
     }
 
     if (
