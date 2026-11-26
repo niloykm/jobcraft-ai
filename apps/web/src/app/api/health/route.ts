@@ -12,6 +12,11 @@ export async function GET(): Promise<NextResponse<HealthResponse>> {
     generationModel:
       process.env.GEMINI_GENERATION_MODEL?.trim() || 'gemini-2.5-pro',
     githubTokenConfigured: Boolean(process.env.GITHUB_TOKEN?.trim()),
+    gmailConfigured: Boolean(
+      process.env.GMAIL_CLIENT_ID?.trim() &&
+        process.env.GMAIL_CLIENT_SECRET?.trim() &&
+        process.env.GMAIL_REFRESH_TOKEN?.trim()
+    ),
     timestamp: new Date().toISOString(),
   });
 }

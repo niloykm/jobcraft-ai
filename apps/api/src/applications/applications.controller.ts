@@ -1,6 +1,10 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post } from '@nestjs/common';
-import type { ApplicationPacket } from '@jobcraft/shared';
+import type {
+  ApplicationPacket,
+  CreateGmailDraftResponse,
+} from '@jobcraft/shared';
 import { ApplicationsService } from './applications.service';
+import { CreateGmailDraftDto } from './dto/create-gmail-draft.dto';
 import { GenerateApplicationDto } from './dto/generate-application.dto';
 import { UpdateApplicationDto } from './dto/update-application.dto';
 
@@ -11,6 +15,13 @@ export class ApplicationsController {
   @Post('generate')
   async generate(@Body() dto: GenerateApplicationDto): Promise<ApplicationPacket> {
     return this.applicationsService.generate(dto);
+  }
+
+  @Post('gmail-draft')
+  async createGmailDraft(
+    @Body() dto: CreateGmailDraftDto
+  ): Promise<CreateGmailDraftResponse> {
+    return this.applicationsService.createGmailDraft(dto);
   }
 
   @Get()

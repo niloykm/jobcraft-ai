@@ -8,9 +8,11 @@ import {
   Copy,
   Download,
   Edit3,
+  ExternalLink,
   Loader2,
   Mail,
   Save,
+  Send,
   Trash2,
 } from 'lucide-react';
 import Link from 'next/link';
@@ -19,9 +21,11 @@ import { Accordion } from '@/components/motion/Accordion';
 import { Reveal } from '@/components/motion/Reveal';
 import { SegmentedTabs } from '@/components/motion/SegmentedTabs';
 import {
+  createGmailDraft,
   deleteApplication,
   downloadTextFile,
   fetchApplications,
+  fetchHealth,
   fetchJobs,
   generateApplication,
   readActivePacketId,
@@ -51,18 +55,22 @@ export default function ApplicationStudioPage() {
   const [draftMarkdown, setDraftMarkdown] = useState('');
   const [draftCoverLetter, setDraftCoverLetter] = useState('');
   const [draftShortPitch, setDraftShortPitch] = useState('');
+  const [draftEmailRecipient, setDraftEmailRecipient] = useState('');
   const [draftEmailSubject, setDraftEmailSubject] = useState('');
   const [draftEmailBody, setDraftEmailBody] = useState('');
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [gmailConfigured, setGmailConfigured] = useState(false);
+  const [savingGmailDraft, setSavingGmailDraft] = useState(false);
+  const [gmailDraftLink, setGmailDraftLink] = useState<string | null>(null);
 
   const activePacket = packets.find((p) => p.id === selectedId) ?? packets[0] ?? null;
 
   useEffect(() => {
     let active = true;
-    Promise.allSettled([fetchApplications(), fetchJobs()])
-      .then(([appsRes, jobsRes]) => {
+    Promise.allSettled([fetchApplications(), fetchJobs(), fetchHealth()])
+      .then(([appsRes, jobsRes, healthRes]) => {
         if (!active) return;
         if (appsRes.status === 'fulfilled') {
           setPackets(appsRes.value);
@@ -71,6 +79,9 @@ export default function ApplicationStudioPage() {
           setSelectedId(match?.id ?? appsRes.value[0]?.id ?? null);
         }
         if (jobsRes.status === 'fulfilled') setJobs(jobsRes.value);
+        if (healthRes.status === 'fulfilled') {
+          setGmailConfigured(Boolean(healthRes.value.gmailConfigured));
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -85,9 +96,11 @@ export default function ApplicationStudioPage() {
     setDraftMarkdown(activePacket.tailoredMarkdown);
     setDraftCoverLetter(activePacket.coverLetter);
     setDraftShortPitch(activePacket.shortPitch);
+    setDraftEmailRecipient(activePacket.applicationEmail || '');
     setDraftEmailSubject(activePacket.emailSubject);
     setDraftEmailBody(activePacket.emailBody);
     setEditingMarkdown(false);
+    setGmailDraftLink(null);
   }, [activePacket]);
 
   async function handleSaveEdits() {
@@ -97,6 +110,7 @@ export default function ApplicationStudioPage() {
     setSaveNotice(null);
     try {
       const updated = await updateApplication(activePacket.id, {
+        applicationEmail: draftEmailRecipient.trim(),
         tailoredMarkdown: draftMarkdown,
         coverLetter: draftCoverLetter,
         shortPitch: draftShortPitch,
@@ -595,26 +609,32 @@ export default function ApplicationStudioPage() {
 
                 {kitTab === 'email' && (
                   <div className="space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs">
-                      <span className="text-[var(--text-secondary)]">
-                        <strong>Recipient:</strong>{' '}
-                        <span className="font-mono">
-                          {activePacket.applicationEmail || 'No email extracted from post'}
-                        </span>
-                      </span>
-                      {activePacket.applicationEmail && (
-                        <a
-                          href={`mailto:${encodeURIComponent(
-                            activePacket.applicationEmail
-                          )}?subject=${encodeURIComponent(
-                            draftEmailSubject
-                          )}&body=${encodeURIComponent(draftEmailBody)}`}
-                          className="inline-flex items-center gap-1 font-medium text-[var(--accent-primary)] hover:underline"
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label
+                          htmlFor="email-recipient"
+                          className="block text-xs font-semibold text-[var(--text-primary)]"
                         >
-                          <Mail className="h-3.5 w-3.5" />
-                          <span>Open Mail App</span>
-                        </a>
-                      )}
+                          To (HR / Application Email)
+                        </label>
+                        {activePacket.applicationEmail ? (
+                          <span className="rounded bg-[var(--success-bg)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--success)]">
+                            Extracted from job post
+                          </span>
+                        ) : (
+                          <span className="rounded bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
+                            Enter HR or recruiter email
+                          </span>
+                        )}
+                      </div>
+                      <input
+                        id="email-recipient"
+                        type="email"
+                        value={draftEmailRecipient}
+                        onChange={(e) => setDraftEmailRecipient(e.target.value)}
+                        placeholder="hr@company.com or careers@company.com"
+                        className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-sm text-[var(--text-primary)]"
+                      />
                     </div>
 
                     <div className="space-y-1.5">
@@ -649,13 +669,124 @@ export default function ApplicationStudioPage() {
                       />
                     </div>
 
+                    <p className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 px-3 py-2 text-xs text-[var(--text-secondary)]">
+                      Gmail web compose opens pre-filled with the HR recipient, subject, and body. Use{' '}
+                      <strong className="text-[var(--text-primary)]">Download PDF + Open in Gmail</strong>{' '}
+                      to save your tailored ATS PDF and attach it right before sending.
+                    </p>
+
+                    {gmailDraftLink && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--success)]/30 bg-[var(--success-bg)] px-3 py-2 text-xs text-[var(--success)]">
+                        <span>Saved Gmail draft with your tailored ATS PDF attached.</span>
+                        <a
+                          href={gmailDraftLink}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 font-semibold underline"
+                        >
+                          <span>Open Gmail Drafts</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </div>
+                    )}
+
                     <div className="flex flex-wrap items-center gap-2">
+                      <a
+                        href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
+                          draftEmailRecipient.trim()
+                        )}&su=${encodeURIComponent(
+                          draftEmailSubject
+                        )}&body=${encodeURIComponent(draftEmailBody)}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)]"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        <span>Open in Gmail</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+
+                      <button
+                        type="button"
+                        disabled={exportingPdf}
+                        onClick={async () => {
+                          setExportingPdf(true);
+                          const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
+                            draftEmailRecipient.trim()
+                          )}&su=${encodeURIComponent(
+                            draftEmailSubject
+                          )}&body=${encodeURIComponent(draftEmailBody)}`;
+                          try {
+                            await downloadAtsResumePdf(
+                              `${activePacket.company
+                                .toLowerCase()
+                                .replace(/[^a-z0-9]+/g, '-')}-resume.pdf`,
+                              draftMarkdown
+                            );
+                            window.open(gmailUrl, '_blank', 'noopener,noreferrer');
+                          } finally {
+                            setExportingPdf(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-primary)] bg-[var(--accent-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-white disabled:opacity-60"
+                      >
+                        {exportingPdf ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5" />
+                        )}
+                        <span>Download PDF + Open in Gmail</span>
+                      </button>
+
+                      {gmailConfigured && (
+                        <button
+                          type="button"
+                          disabled={savingGmailDraft || !draftEmailRecipient.trim()}
+                          onClick={async () => {
+                            setSavingGmailDraft(true);
+                            setError(null);
+                            try {
+                              const res = await createGmailDraft({
+                                to: draftEmailRecipient.trim(),
+                                subject: draftEmailSubject,
+                                body: draftEmailBody,
+                                resumeMarkdown: draftMarkdown,
+                                filename: `${activePacket.company
+                                  .toLowerCase()
+                                  .replace(/[^a-z0-9]+/g, '-')}-resume.pdf`,
+                              });
+                              setGmailDraftLink(res.gmailDraftUrl);
+                            } catch (err) {
+                              setError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Unable to create Gmail draft.'
+                              );
+                            } finally {
+                              setSavingGmailDraft(false);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] disabled:opacity-60"
+                        >
+                          {savingGmailDraft ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Mail className="h-3.5 w-3.5" />
+                          )}
+                          <span>Save Draft to Gmail (with PDF)</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={() =>
                           void copyValue(
                             'email',
-                            `Subject: ${draftEmailSubject}\n\n${draftEmailBody}`
+                            `${
+                              draftEmailRecipient.trim()
+                                ? `To: ${draftEmailRecipient.trim()}\n`
+                                : ''
+                            }Subject: ${draftEmailSubject}\n\n${draftEmailBody}`
                           )
                         }
                         className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)]"
@@ -672,11 +803,25 @@ export default function ApplicationStudioPage() {
                         type="button"
                         disabled={saving}
                         onClick={() => void handleSaveEdits()}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] disabled:opacity-60"
                       >
                         <Save className="h-3.5 w-3.5" />
                         <span>{saving ? 'Saving...' : 'Save Draft'}</span>
                       </button>
+
+                      {draftEmailRecipient.trim() && (
+                        <a
+                          href={`mailto:${encodeURIComponent(
+                            draftEmailRecipient.trim()
+                          )}?subject=${encodeURIComponent(
+                            draftEmailSubject
+                          )}&body=${encodeURIComponent(draftEmailBody)}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                          <Mail className="h-3.5 w-3.5" />
+                          <span>Open Mail App</span>
+                        </a>
+                      )}
                     </div>
                   </div>
                 )}

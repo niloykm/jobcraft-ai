@@ -9,6 +9,8 @@ import {
   type ApplicationPacket,
   type AtsMatchBreakdown,
   type CandidateProfile,
+  type CreateGmailDraftRequest,
+  type CreateGmailDraftResponse,
   type GenerateApplicationRequest,
   type ParsedJobPost,
   type PromptAnswer,
@@ -43,6 +45,10 @@ export class ApplicationsService {
 
     const updated: ApplicationPacket = {
       ...existing,
+      applicationEmail:
+        dto.applicationEmail !== undefined
+          ? dto.applicationEmail.trim() || undefined
+          : existing.applicationEmail,
       tailoredMarkdown: dto.tailoredMarkdown ?? existing.tailoredMarkdown,
       coverLetter: dto.coverLetter ?? existing.coverLetter,
       shortPitch: dto.shortPitch ?? existing.shortPitch,
@@ -52,6 +58,103 @@ export class ApplicationsService {
     };
 
     return this.storage.saveApplication(updated);
+  }
+
+  async createGmailDraft(
+    dto: CreateGmailDraftRequest
+  ): Promise<CreateGmailDraftResponse> {
+    const clientId = process.env.GMAIL_CLIENT_ID?.trim();
+    const clientSecret = process.env.GMAIL_CLIENT_SECRET?.trim();
+    const refreshToken = process.env.GMAIL_REFRESH_TOKEN?.trim();
+
+    if (!clientId || !clientSecret || !refreshToken) {
+      throw new BadRequestException(
+        'Gmail OAuth credentials are not configured on the server. Use "Open in Gmail" directly or set GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, and GMAIL_REFRESH_TOKEN.'
+      );
+    }
+
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        refresh_token: refreshToken,
+        grant_type: 'refresh_token',
+      }),
+    });
+
+    if (!tokenRes.ok) {
+      throw new BadRequestException(
+        `Unable to refresh Gmail OAuth token (HTTP ${tokenRes.status}).`
+      );
+    }
+
+    const tokenData = (await tokenRes.json()) as { access_token?: string };
+    if (!tokenData.access_token) {
+      throw new BadRequestException('Gmail OAuth token response omitted access_token.');
+    }
+
+    const safeTo = dto.to.replace(/[\r\n]/g, '').trim();
+    const safeSubject = dto.subject.replace(/[\r\n]/g, '').trim();
+    const boundary = `jobcraft_${randomUUID().replace(/-/g, '')}`;
+    const safeFilename = (dto.filename || 'tailored-resume.md').replace(/[^A-Za-z0-9._-]/g, '-');
+
+    const rawMime = dto.resumeMarkdown?.trim()
+      ? [
+          `To: ${safeTo}`,
+          `Subject: ${safeSubject}`,
+          'MIME-Version: 1.0',
+          `Content-Type: multipart/mixed; boundary="${boundary}"`,
+          '',
+          `--${boundary}`,
+          'Content-Type: text/plain; charset="UTF-8"',
+          '',
+          dto.body,
+          '',
+          `--${boundary}`,
+          `Content-Type: text/markdown; charset="UTF-8"; name="${safeFilename}"`,
+          `Content-Disposition: attachment; filename="${safeFilename}"`,
+          'Content-Transfer-Encoding: base64',
+          '',
+          Buffer.from(dto.resumeMarkdown, 'utf8').toString('base64'),
+          `--${boundary}--`,
+        ].join('\r\n')
+      : [
+          `To: ${safeTo}`,
+          `Subject: ${safeSubject}`,
+          'Content-Type: text/plain; charset="UTF-8"',
+          '',
+          dto.body,
+        ].join('\r\n');
+
+    const draftRes = await fetch(
+      'https://gmail.googleapis.com/gmail/v1/users/me/drafts',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${tokenData.access_token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          message: {
+            raw: Buffer.from(rawMime, 'utf8').toString('base64url'),
+          },
+        }),
+      }
+    );
+
+    if (!draftRes.ok) {
+      throw new BadRequestException(
+        `Gmail Draft creation failed (HTTP ${draftRes.status}).`
+      );
+    }
+
+    const draftData = (await draftRes.json()) as { id?: string };
+    return {
+      draftId: draftData.id || 'created',
+      gmailDraftUrl: 'https://mail.google.com/mail/u/0/#drafts',
+    };
   }
 
   delete(id: string): { deleted: boolean; id: string } {

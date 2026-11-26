@@ -24,6 +24,10 @@ export async function PATCH(
   const dto = (await req.json()) as UpdateApplicationRequest;
   const updated = saveStoredApplication({
     ...existing,
+    applicationEmail:
+      dto.applicationEmail !== undefined
+        ? dto.applicationEmail.trim() || undefined
+        : existing.applicationEmail,
     tailoredMarkdown: dto.tailoredMarkdown ?? existing.tailoredMarkdown,
     coverLetter: dto.coverLetter ?? existing.coverLetter,
     shortPitch: dto.shortPitch ?? existing.shortPitch,

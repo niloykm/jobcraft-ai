@@ -1,6 +1,8 @@
 import type {
   ApplicationPacket,
   CandidateProfile,
+  CreateGmailDraftRequest,
+  CreateGmailDraftResponse,
   GenerateApplicationRequest,
   HealthResponse,
   IngestProfileRequest,
@@ -254,6 +256,10 @@ export async function updateApplication(
     if (!localMatch) throw error;
     const updatedLocal: ApplicationPacket = {
       ...localMatch,
+      applicationEmail:
+        payload.applicationEmail !== undefined
+          ? payload.applicationEmail.trim() || undefined
+          : localMatch.applicationEmail,
       tailoredMarkdown: payload.tailoredMarkdown ?? localMatch.tailoredMarkdown,
       coverLetter: payload.coverLetter ?? localMatch.coverLetter,
       shortPitch: payload.shortPitch ?? localMatch.shortPitch,
@@ -267,6 +273,15 @@ export async function updateApplication(
     );
     return updatedLocal;
   }
+}
+
+export async function createGmailDraft(
+  payload: CreateGmailDraftRequest
+): Promise<CreateGmailDraftResponse> {
+  return requestJson<CreateGmailDraftResponse>('/api/applications/gmail-draft', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function deleteApplication(id: string): Promise<void> {

@@ -4,6 +4,10 @@ import type { UpdateApplicationRequest } from '@jobcraft/shared';
 export class UpdateApplicationDto implements UpdateApplicationRequest {
   @IsOptional()
   @IsString()
+  applicationEmail?: string;
+
+  @IsOptional()
+  @IsString()
   tailoredMarkdown?: string;
 
   @IsOptional()

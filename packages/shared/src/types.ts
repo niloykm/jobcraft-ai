@@ -124,6 +124,7 @@ export interface GenerateApplicationRequest {
 }
 
 export interface UpdateApplicationRequest {
+  applicationEmail?: string;
   tailoredMarkdown?: string;
   coverLetter?: string;
   shortPitch?: string;
@@ -158,11 +159,25 @@ export interface ApplicationPacket {
   groundingNotes: string[];
 }
 
+export interface CreateGmailDraftRequest {
+  to: string;
+  subject: string;
+  body: string;
+  resumeMarkdown?: string;
+  filename?: string;
+}
+
+export interface CreateGmailDraftResponse {
+  draftId: string;
+  gmailDraftUrl: string;
+}
+
 export interface HealthResponse {
   status: 'ok';
   geminiConfigured: boolean;
   extractionModel: string;
   generationModel: string;
   githubTokenConfigured: boolean;
+  gmailConfigured: boolean;
   timestamp: string;
 }

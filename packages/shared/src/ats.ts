@@ -675,3 +675,59 @@ export function buildAtsLatex(input: AtsBuildInput): string {
   sections.push('\\end{document}');
   return sections.join('\n') + '\n';
 }
+
+const NOISE_EMAIL_PATTERNS = [
+  /^noreply@/i,
+  /^no-reply@/i,
+  /^donotreply@/i,
+  /^do-not-reply@/i,
+  /^mailer-daemon@/i,
+  /^sentry@/i,
+  /@example\.(?:com|org|net)$/i,
+  /@sentry\.io$/i,
+];
+
+const HR_EMAIL_PRIORITY = [
+  /^(?:hr|careers?|jobs?|hiring|talent|recruit(?:ing|ment|er)?|people|apply|join|work)@/i,
+  /^(?:engineering|tech|dev|cto|founder|ceo|team)@/i,
+  /(?:hr|career|job|hiring|talent|recruit|people)/i,
+];
+
+export function extractBestApplicationEmail(rawText: string): string | undefined {
+  if (!rawText || !rawText.trim()) return undefined;
+
+  const normalized = rawText
+    .replace(/\s*\[at\]\s*|\s*\(at\)\s*/gi, '@')
+    .replace(/\s*\[dot\]\s*|\s*\(dot\)\s*/gi, '.');
+
+  const candidates = new Set<string>();
+  const mailtoRegex = /mailto:([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/gi;
+  let match: RegExpExecArray | null;
+  while ((match = mailtoRegex.exec(normalized)) !== null) {
+    if (match[1]) candidates.add(match[1].toLowerCase());
+  }
+
+  const emailRegex = /\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g;
+  while ((match = emailRegex.exec(normalized)) !== null) {
+    if (match[1]) candidates.add(match[1].replace(/[.,;)]+$/, '').toLowerCase());
+  }
+
+  const filtered = Array.from(candidates).filter(
+    (email) => !NOISE_EMAIL_PATTERNS.some((pattern) => pattern.test(email))
+  );
+
+  if (filtered.length === 0) return undefined;
+
+  const scoreEmail = (email: string): number => {
+    for (let i = 0; i < HR_EMAIL_PRIORITY.length; i += 1) {
+      const pattern = HR_EMAIL_PRIORITY[i];
+      if (pattern && pattern.test(email)) {
+        return HR_EMAIL_PRIORITY.length - i + 1;
+      }
+    }
+    return 0;
+  };
+
+  filtered.sort((a, b) => scoreEmail(b) - scoreEmail(a));
+  return filtered[0];
+}

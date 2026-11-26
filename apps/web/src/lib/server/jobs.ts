@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { GoogleGenAI } from '@google/genai';
 import {
   analyzeAtsAlignment,
+  extractBestApplicationEmail,
   extractSkillsFromText,
   normalizeSkillName,
   type CandidateProfile,
@@ -162,9 +163,21 @@ async function fetchUrlMetadata(rawUrl: string): Promise<UrlFetchOutcome> {
     const titleTag = extractTitleTag(html);
     const ogDescription = extractMetaTag(html, 'og:description');
     const metaDescription = extractMetaTag(html, 'description');
+    const mailtoMatches = Array.from(
+      new Set(
+        Array.from(
+          html.matchAll(/mailto:([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/gi),
+          (m) => `mailto:${m[1]}`
+        )
+      )
+    );
     const bodyText = stripHtmlBody(html);
 
-    const combinedMeta = [ogTitle || titleTag, ogDescription || metaDescription]
+    const combinedMeta = [
+      ogTitle || titleTag,
+      ogDescription || metaDescription,
+      mailtoMatches.length > 0 ? mailtoMatches.join(' ') : '',
+    ]
       .filter(Boolean)
       .join('\n')
       .trim();
@@ -227,7 +240,7 @@ function parseDeterministically(
     .map((l) => l.trim())
     .filter(Boolean);
 
-  const emailMatch = text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
+  const bestEmail = extractBestApplicationEmail(text);
   const urls = text.match(/https?:\/\/[^\s)>,]+/g) ?? [];
   const applyUrl =
     urls.find((u) => !/linkedin\.com|facebook\.com|fb\.com/i.test(u)) || sourceUrl;
@@ -276,8 +289,8 @@ function parseDeterministically(
     );
     if (atInText?.[1]) {
       company = atInText[1].trim();
-    } else if (emailMatch?.[0]) {
-      const domain = emailMatch[0].split('@')[1]?.split('.')[0];
+    } else if (bestEmail) {
+      const domain = bestEmail.split('@')[1]?.split('.')[0];
       if (domain && !/^(gmail|yahoo|outlook|hotmail|proton)$/i.test(domain)) {
         company = domain.charAt(0).toUpperCase() + domain.slice(1);
       }
@@ -340,7 +353,7 @@ function parseDeterministically(
     requiredSkills,
     niceToHaveSkills,
     responsibilities,
-    applicationEmail: emailMatch?.[0],
+    applicationEmail: bestEmail,
     applicationLink: applyUrl,
     applicationInstructions,
   };
