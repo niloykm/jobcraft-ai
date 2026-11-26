@@ -1,0 +1,107 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { dirname } from 'path';
+import type {
+  ApplicationPacket,
+  CandidateProfile,
+  ParsedJobPost,
+} from '@jobcraft/shared';
+
+interface StoreData {
+  profile: CandidateProfile | null;
+  jobs: ParsedJobPost[];
+  applications: ApplicationPacket[];
+}
+
+const STORE_PATH = '/tmp/jobcraft-ai-store.json';
+
+let memoryStore: StoreData = {
+  profile: null,
+  jobs: [],
+  applications: [],
+};
+
+function readStore(): StoreData {
+  try {
+    if (!existsSync(STORE_PATH)) return memoryStore;
+    const raw = readFileSync(STORE_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<StoreData>;
+    memoryStore = {
+      profile: parsed.profile ?? null,
+      jobs: Array.isArray(parsed.jobs) ? parsed.jobs : [],
+      applications: Array.isArray(parsed.applications) ? parsed.applications : [],
+    };
+    return memoryStore;
+  } catch {
+    return memoryStore;
+  }
+}
+
+function writeStore(next: StoreData): void {
+  memoryStore = next;
+  try {
+    const dir = dirname(STORE_PATH);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    writeFileSync(STORE_PATH, JSON.stringify(next, null, 2), 'utf8');
+  } catch {
+    // keep in-memory store if /tmp write is unavailable
+  }
+}
+
+export function getStoredProfile(): CandidateProfile | null {
+  return readStore().profile;
+}
+
+export function saveStoredProfile(profile: CandidateProfile): CandidateProfile {
+  const store = readStore();
+  writeStore({ ...store, profile });
+  return profile;
+}
+
+export function getStoredJobs(): ParsedJobPost[] {
+  return readStore().jobs;
+}
+
+export function getStoredJobById(id: string): ParsedJobPost | undefined {
+  return readStore().jobs.find((j) => j.id === id);
+}
+
+export function saveStoredJob(job: ParsedJobPost): ParsedJobPost {
+  const store = readStore();
+  const jobs = [job, ...store.jobs.filter((item) => item.id !== job.id)].slice(0, 40);
+  writeStore({ ...store, jobs });
+  return job;
+}
+
+export function deleteStoredJob(id: string): boolean {
+  const store = readStore();
+  const next = store.jobs.filter((item) => item.id !== id);
+  if (next.length === store.jobs.length) return false;
+  writeStore({ ...store, jobs: next });
+  return true;
+}
+
+export function getStoredApplications(): ApplicationPacket[] {
+  return readStore().applications;
+}
+
+export function getStoredApplicationById(id: string): ApplicationPacket | undefined {
+  return readStore().applications.find((a) => a.id === id);
+}
+
+export function saveStoredApplication(packet: ApplicationPacket): ApplicationPacket {
+  const store = readStore();
+  const applications = [
+    packet,
+    ...store.applications.filter((item) => item.id !== packet.id),
+  ].slice(0, 50);
+  writeStore({ ...store, applications });
+  return packet;
+}
+
+export function deleteStoredApplication(id: string): boolean {
+  const store = readStore();
+  const next = store.applications.filter((item) => item.id !== id);
+  if (next.length === store.applications.length) return false;
+  writeStore({ ...store, applications: next });
+  return true;
+}

@@ -10,8 +10,31 @@ import type {
   UpdateApplicationRequest,
 } from '@jobcraft/shared';
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '') || 'http://localhost:4000';
+const API_BASE = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '') || '';
+
+const PROFILE_KEY = 'jobcraft.profile';
+const JOBS_KEY = 'jobcraft.jobs';
+const APPS_KEY = 'jobcraft.applications';
+const ACTIVE_PACKET_KEY = 'jobcraft.active_packet_id';
+
+function readLocal<T>(key: string, fallback: T): T {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeLocal<T>(key: string, value: T): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore quota errors
+  }
+}
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
@@ -46,77 +69,184 @@ export async function fetchHealth(): Promise<HealthResponse> {
 }
 
 export async function fetchProfile(): Promise<CandidateProfile | null> {
-  const data = await requestJson<{ profile: CandidateProfile | null }>('/api/profile');
-  return data.profile;
+  try {
+    const data = await requestJson<{ profile: CandidateProfile | null }>('/api/profile');
+    if (data.profile) {
+      writeLocal(PROFILE_KEY, data.profile);
+      return data.profile;
+    }
+  } catch {
+    // fall back to browser cache
+  }
+  return readLocal<CandidateProfile | null>(PROFILE_KEY, null);
 }
 
 export async function ingestProfile(
   payload: IngestProfileRequest
 ): Promise<IngestProfileResponse> {
-  return requestJson<IngestProfileResponse>('/api/profile/ingest', {
+  const result = await requestJson<IngestProfileResponse>('/api/profile/ingest', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+  writeLocal(PROFILE_KEY, result.profile);
+  return result;
 }
 
 export async function intakeJobPost(
   payload: JobIntakeRequest
 ): Promise<ParsedJobPost> {
-  return requestJson<ParsedJobPost>('/api/jobs/intake', {
+  const cachedProfile = readLocal<CandidateProfile | null>(PROFILE_KEY, null);
+  const body = API_BASE
+    ? payload
+    : { ...payload, profile: cachedProfile ?? undefined };
+
+  const parsed = await requestJson<ParsedJobPost>('/api/jobs/intake', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify(body),
   });
+
+  if (parsed.rawText) {
+    const existing = readLocal<ParsedJobPost[]>(JOBS_KEY, []);
+    writeLocal(
+      JOBS_KEY,
+      [parsed, ...existing.filter((item) => item.id !== parsed.id)].slice(0, 40)
+    );
+  }
+  return parsed;
 }
 
 export async function fetchJobs(): Promise<ParsedJobPost[]> {
-  const data = await requestJson<{ jobs: ParsedJobPost[] }>('/api/jobs');
-  return data.jobs;
+  const local = readLocal<ParsedJobPost[]>(JOBS_KEY, []);
+  try {
+    const data = await requestJson<{ jobs: ParsedJobPost[] }>('/api/jobs');
+    const mergedMap = new Map<string, ParsedJobPost>();
+    for (const j of data.jobs) mergedMap.set(j.id, j);
+    for (const j of local) {
+      if (!mergedMap.has(j.id)) mergedMap.set(j.id, j);
+    }
+    const merged = Array.from(mergedMap.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    writeLocal(JOBS_KEY, merged);
+    return merged;
+  } catch {
+    return local;
+  }
 }
 
 export async function deleteJob(id: string): Promise<void> {
-  await requestJson<{ deleted: boolean; id: string }>(
-    `/api/jobs/${encodeURIComponent(id)}`,
-    { method: 'DELETE' }
+  const existing = readLocal<ParsedJobPost[]>(JOBS_KEY, []);
+  writeLocal(
+    JOBS_KEY,
+    existing.filter((item) => item.id !== id)
   );
+  try {
+    await requestJson<{ deleted: boolean; id: string }>(
+      `/api/jobs/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    );
+  } catch {
+    // ignore if cold serverless instance didn't have id
+  }
 }
 
 export async function generateApplication(
   payload: GenerateApplicationRequest
 ): Promise<ApplicationPacket> {
-  return requestJson<ApplicationPacket>('/api/applications/generate', {
+  const cachedProfile = readLocal<CandidateProfile | null>(PROFILE_KEY, null);
+  const body: GenerateApplicationRequest = {
+    ...payload,
+    profile: payload.profile ?? cachedProfile ?? undefined,
+  };
+
+  const packet = await requestJson<ApplicationPacket>('/api/applications/generate', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify(body),
   });
+
+  const existing = readLocal<ApplicationPacket[]>(APPS_KEY, []);
+  writeLocal(
+    APPS_KEY,
+    [packet, ...existing.filter((item) => item.id !== packet.id)].slice(0, 50)
+  );
+  return packet;
 }
 
 export async function fetchApplications(): Promise<ApplicationPacket[]> {
-  const data = await requestJson<{ applications: ApplicationPacket[] }>(
-    '/api/applications'
-  );
-  return data.applications;
+  const local = readLocal<ApplicationPacket[]>(APPS_KEY, []);
+  try {
+    const data = await requestJson<{ applications: ApplicationPacket[] }>(
+      '/api/applications'
+    );
+    const mergedMap = new Map<string, ApplicationPacket>();
+    for (const a of data.applications) mergedMap.set(a.id, a);
+    for (const a of local) {
+      if (!mergedMap.has(a.id)) mergedMap.set(a.id, a);
+    }
+    const merged = Array.from(mergedMap.values()).sort(
+      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+    );
+    writeLocal(APPS_KEY, merged);
+    return merged;
+  } catch {
+    return local;
+  }
 }
 
 export async function updateApplication(
   id: string,
   payload: UpdateApplicationRequest
 ): Promise<ApplicationPacket> {
-  return requestJson<ApplicationPacket>(
-    `/api/applications/${encodeURIComponent(id)}`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    }
-  );
+  const existing = readLocal<ApplicationPacket[]>(APPS_KEY, []);
+  const localMatch = existing.find((a) => a.id === id);
+
+  try {
+    const updated = await requestJson<ApplicationPacket>(
+      `/api/applications/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+    writeLocal(
+      APPS_KEY,
+      existing.map((a) => (a.id === id ? updated : a))
+    );
+    return updated;
+  } catch (error) {
+    if (!localMatch) throw error;
+    const updatedLocal: ApplicationPacket = {
+      ...localMatch,
+      tailoredMarkdown: payload.tailoredMarkdown ?? localMatch.tailoredMarkdown,
+      coverLetter: payload.coverLetter ?? localMatch.coverLetter,
+      shortPitch: payload.shortPitch ?? localMatch.shortPitch,
+      emailSubject: payload.emailSubject ?? localMatch.emailSubject,
+      emailBody: payload.emailBody ?? localMatch.emailBody,
+      updatedAt: new Date().toISOString(),
+    };
+    writeLocal(
+      APPS_KEY,
+      existing.map((a) => (a.id === id ? updatedLocal : a))
+    );
+    return updatedLocal;
+  }
 }
 
 export async function deleteApplication(id: string): Promise<void> {
-  await requestJson<{ deleted: boolean; id: string }>(
-    `/api/applications/${encodeURIComponent(id)}`,
-    { method: 'DELETE' }
+  const existing = readLocal<ApplicationPacket[]>(APPS_KEY, []);
+  writeLocal(
+    APPS_KEY,
+    existing.filter((item) => item.id !== id)
   );
+  try {
+    await requestJson<{ deleted: boolean; id: string }>(
+      `/api/applications/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    );
+  } catch {
+    // ignore if cold serverless instance didn't have id
+  }
 }
-
-const ACTIVE_PACKET_KEY = 'jobcraft.active_packet_id';
 
 export function saveActivePacketId(id: string): void {
   if (typeof window === 'undefined') return;

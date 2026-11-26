@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@google/genai": "^1.0.0",
     "@jobcraft/shared": "workspace:*",
     "framer-motion": "^12.4.7",
     "lucide-react": "^0.475.0",

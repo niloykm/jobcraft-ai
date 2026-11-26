@@ -1,0 +1,452 @@
+import { randomUUID } from 'crypto';
+import { GoogleGenAI } from '@google/genai';
+import {
+  analyzeAtsAlignment,
+  buildAtsLatex,
+  buildAtsMarkdown,
+  buildAtsPlainText,
+  type ApplicationPacket,
+  type AtsMatchBreakdown,
+  type CandidateProfile,
+  type GenerateApplicationRequest,
+  type ParsedJobPost,
+  type PromptAnswer,
+  type VerifiedProject,
+} from '@jobcraft/shared';
+import { getStoredJobById, getStoredProfile, saveStoredApplication } from './store';
+
+interface GeminiPacketPayload {
+  tailoredSummary?: string;
+  coverLetter?: string;
+  shortPitch?: string;
+  emailSubject?: string;
+  emailBody?: string;
+  promptChecklist?: PromptAnswer[];
+  groundingNotes?: string[];
+}
+
+function buildCandidateCorpus(profile: CandidateProfile): string {
+  return [
+    profile.summary,
+    profile.skills.join(', '),
+    ...profile.experiences.flatMap((exp) => [exp.role, exp.company, ...exp.bullets]),
+    ...profile.projects.flatMap((proj) => [
+      proj.name,
+      proj.description,
+      proj.technologies.join(', '),
+      ...proj.highlights,
+      proj.readmeExcerpt ?? '',
+    ]),
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function rankProjects(
+  projects: VerifiedProject[],
+  job: ParsedJobPost
+): VerifiedProject[] {
+  const desired = new Set(
+    [...job.requiredSkills, ...job.niceToHaveSkills].map((s) => s.toLowerCase())
+  );
+  const lowerRaw = job.rawText.toLowerCase();
+
+  return [...projects].sort((a, b) => {
+    const score = (proj: VerifiedProject): number => {
+      let s = 0;
+      for (const tech of proj.technologies) {
+        if (desired.has(tech.toLowerCase())) s += 4;
+        else if (lowerRaw.includes(tech.toLowerCase())) s += 2;
+      }
+      if (proj.source === 'merged') s += 3;
+      if (proj.stars) s += Math.min(3, proj.stars);
+      if (proj.highlights.length > 0) s += 1;
+      return s;
+    };
+    return score(b) - score(a);
+  });
+}
+
+function rankSkills(allSkills: string[], matched: string[]): string[] {
+  const matchedSet = new Set(matched.map((s) => s.toLowerCase()));
+  return [
+    ...allSkills.filter((s) => matchedSet.has(s.toLowerCase())),
+    ...allSkills.filter((s) => !matchedSet.has(s.toLowerCase())),
+  ];
+}
+
+async function generateWithGemini(
+  apiKey: string,
+  model: string,
+  profile: CandidateProfile,
+  job: ParsedJobPost,
+  ats: AtsMatchBreakdown,
+  rankedProjects: VerifiedProject[]
+): Promise<GeminiPacketPayload> {
+  const ai = new GoogleGenAI({ apiKey });
+  const evidence = {
+    fullName: profile.fullName,
+    email: profile.email,
+    githubUrl: profile.githubUrl,
+    summary: profile.summary,
+    skills: profile.skills,
+    experiences: profile.experiences,
+    projects: rankedProjects.slice(0, 6).map((p) => ({
+      name: p.name,
+      url: p.url,
+      description: p.description,
+      highlights: p.highlights,
+      technologies: p.technologies,
+    })),
+    education: profile.education,
+  };
+
+  const prompt = [
+    'You are an honest, precision-focused technical career advisor.',
+    'STRICT GROUNDING RULES:',
+    '1. ONLY reference facts, employers, degrees, projects, technologies, and metrics explicitly present in VERIFIED_CANDIDATE_EVIDENCE.',
+    '2. NEVER invent employers, titles, dates, metrics, or unverified skills.',
+    '',
+    `TARGET_ROLE: ${job.title} at ${job.company} (${job.location})`,
+    `MATCHED_SKILLS: ${ats.matchedSkills.join(', ') || 'None'}`,
+    `MISSING_REQUIRED_SKILLS (do not claim): ${ats.missingRequiredSkills.join(', ') || 'None'}`,
+    `APPLICATION_EMAIL: ${job.applicationEmail || 'None'}`,
+    `JOB_TEXT:\n${job.rawText.slice(0, 4000)}`,
+    '',
+    `VERIFIED_CANDIDATE_EVIDENCE:\n${JSON.stringify(evidence, null, 2)}`,
+    '',
+    'Return a single JSON object:',
+    '{',
+    '  "tailoredSummary": "2-3 sentence ATS-clean summary grounded strictly in verified experience/projects",',
+    '  "coverLetter": "Concise 3-paragraph cover letter citing real projects and honest fit",',
+    '  "shortPitch": "3-4 sentence DM/LinkedIn/Facebook pitch referencing real projects and GitHub/portfolio link",',
+    '  "emailSubject": "Clear concise email subject for applying",',
+    '  "emailBody": "Ready-to-send concise application email referencing real matching work",',
+    '  "promptChecklist": [{ "prompt": "string", "answer": "string" }],',
+    '  "groundingNotes": ["Short factual audit notes"]',
+    '}',
+  ].join('\n');
+
+  const response = await ai.models.generateContent({
+    model,
+    contents: prompt,
+    config: { responseMimeType: 'application/json', temperature: 0.2 },
+  });
+
+  const text = response.text?.trim();
+  if (!text) throw new Error('Empty response from Gemini API');
+
+  const parsed = JSON.parse(text) as Partial<GeminiPacketPayload>;
+  const checklist: PromptAnswer[] = Array.isArray(parsed.promptChecklist)
+    ? parsed.promptChecklist
+        .filter(
+          (item): item is PromptAnswer =>
+            Boolean(item) &&
+            typeof item.prompt === 'string' &&
+            typeof item.answer === 'string' &&
+            item.prompt.trim().length > 0 &&
+            item.answer.trim().length > 0
+        )
+        .map((item) => ({
+          prompt: item.prompt.trim(),
+          answer: item.answer.trim(),
+        }))
+    : [];
+
+  return {
+    tailoredSummary:
+      typeof parsed.tailoredSummary === 'string'
+        ? parsed.tailoredSummary.trim()
+        : undefined,
+    coverLetter:
+      typeof parsed.coverLetter === 'string' ? parsed.coverLetter.trim() : undefined,
+    shortPitch:
+      typeof parsed.shortPitch === 'string' ? parsed.shortPitch.trim() : undefined,
+    emailSubject:
+      typeof parsed.emailSubject === 'string'
+        ? parsed.emailSubject.trim()
+        : undefined,
+    emailBody:
+      typeof parsed.emailBody === 'string' ? parsed.emailBody.trim() : undefined,
+    promptChecklist: checklist,
+    groundingNotes: Array.isArray(parsed.groundingNotes)
+      ? parsed.groundingNotes.filter(
+          (s): s is string => typeof s === 'string' && s.trim().length > 0
+        )
+      : [],
+  };
+}
+
+function buildDeterministicKit(
+  profile: CandidateProfile,
+  job: ParsedJobPost,
+  ats: AtsMatchBreakdown,
+  rankedProjects: VerifiedProject[]
+) {
+  const topMatched = ats.matchedSkills.slice(0, 6);
+  const topProjects = rankedProjects.slice(0, 3);
+  const projectSummary = topProjects
+    .map((p) => `${p.name} (${p.technologies.slice(0, 3).join(', ') || 'Software'})`)
+    .join(', ');
+
+  const summaryParts: string[] = [];
+  if (profile.summary) {
+    summaryParts.push(profile.summary.replace(/\.+$/, '') + '.');
+  } else {
+    summaryParts.push(
+      `Software engineer targeting the ${job.title} role at ${job.company}.`
+    );
+  }
+  if (topMatched.length > 0) {
+    summaryParts.push(
+      `Verified production and repository experience in ${topMatched.join(', ')}${
+        topProjects.length > 0
+          ? `, demonstrated in ${topProjects.map((p) => p.name).join(', ')}`
+          : ''
+      }.`
+    );
+  }
+
+  const tailoredSummary = summaryParts.join(' ');
+
+  const coverLetter = [
+    `Dear ${job.company} Hiring Team,`,
+    '',
+    `I am applying for the ${job.title} role${
+      job.location && job.location !== 'Unspecified' ? ` (${job.location})` : ''
+    }. ${
+      topMatched.length > 0
+        ? `My verified technical experience aligns directly with your core stack in ${topMatched.join(
+            ', '
+          )}.`
+        : 'My verified software portfolio reflects hands-on full-stack application delivery.'
+    }`,
+    topProjects.length > 0
+      ? `Across recent builds including ${projectSummary}, I have focused on type-safe application architecture, clean API design, and maintainable production code.`
+      : 'I prioritize clean TypeScript architecture, reliable APIs, and responsive user experiences.',
+    ats.adjacentSkills.length > 0 || ats.missingRequiredSkills.length > 0
+      ? `Where your requirements extend to ${[
+          ...ats.adjacentSkills,
+          ...ats.missingRequiredSkills,
+        ]
+          .slice(0, 3)
+          .join(', ')}, I bring transferable engineering fundamentals and ramp rapidly.`
+      : 'Thank you for reviewing my application and resume.',
+    '',
+    'Best regards,',
+    profile.fullName,
+    profile.githubUrl ? `GitHub: ${profile.githubUrl}` : '',
+  ]
+    .filter((line, idx, arr) => line !== '' || arr[idx - 1] !== '')
+    .join('\n');
+
+  const shortPitch = [
+    `Hi ${job.company} team — I saw your ${job.title} opening and wanted to share my profile.`,
+    topMatched.length > 0
+      ? `I build with ${topMatched.join(', ')}${
+          topProjects[0] ? ` (most recently in ${topProjects[0].name})` : ''
+        }.`
+      : 'I have shipped full-stack web applications documented across my GitHub portfolio.',
+    profile.githubUrl
+      ? `Happy to share my tailored resume and code samples here: ${profile.githubUrl}`
+      : 'Happy to send over my tailored resume and walk through relevant code.',
+  ].join(' ');
+
+  const emailSubject = `Application: ${job.title} — ${profile.fullName}`;
+  const emailBody = [
+    `Hello ${job.company} Team,`,
+    '',
+    `Please find my tailored resume attached for the ${job.title} role.`,
+    topMatched.length > 0
+      ? `Relevant verified skills: ${topMatched.join(', ')}.`
+      : '',
+    topProjects.length > 0
+      ? `Selected public projects: ${topProjects
+          .map((p) => `${p.name}${p.url ? ` (${p.url})` : ''}`)
+          .join('; ')}.`
+      : '',
+    '',
+    'Thank you for your time and consideration.',
+    '',
+    profile.fullName,
+    profile.email || '',
+    profile.githubUrl || '',
+  ]
+    .filter((line, idx, arr) => line !== '' || arr[idx - 1] !== '')
+    .join('\n');
+
+  const promptChecklist: PromptAnswer[] = [
+    {
+      prompt: 'Primary Tech Stack Summary',
+      answer:
+        topMatched.length > 0
+          ? `Core verified alignment: ${topMatched.join(
+              ', '
+            )}. Additional verified stack: ${
+              profile.skills
+                .filter((s) => !topMatched.includes(s))
+                .slice(0, 6)
+                .join(', ') || 'N/A'
+            }.`
+          : `Verified stack: ${profile.skills.slice(0, 8).join(', ') || 'See profile'}.`,
+    },
+    {
+      prompt: 'Relevant Project Highlight',
+      answer: topProjects[0]
+        ? `${topProjects[0].name} — ${topProjects[0].description}${
+            topProjects[0].url ? ` (${topProjects[0].url})` : ''
+          }`
+        : 'Add or ingest project repositories to surface a direct project reference.',
+    },
+    {
+      prompt: 'Why This Role Fits Your Background',
+      answer: `Your role emphasizes ${
+        [...job.requiredSkills.slice(0, 4), ...job.niceToHaveSkills.slice(0, 2)].join(
+          ', '
+        ) || job.title
+      }, aligning ${ats.fitScore}% with my verified skills and public code.`,
+    },
+    {
+      prompt: 'Availability & Work Mode',
+      answer: `Available for ${
+        job.workMode !== 'unspecified' ? job.workMode : 'remote or on-site'
+      } interviews and immediate/standard onboarding discussions.`,
+    },
+  ];
+
+  const groundingNotes = [
+    `Grounded strictly in ${profile.projects.length} verified project(s) and ${profile.experiences.length} experience entry(s).`,
+    `Excluded ${ats.missingRequiredSkills.length} unverified required skill(s) from resume claims.`,
+  ];
+
+  return {
+    tailoredSummary,
+    coverLetter,
+    shortPitch,
+    emailSubject,
+    emailBody,
+    promptChecklist,
+    groundingNotes,
+  };
+}
+
+export async function generateApplicationPacket(
+  dto: GenerateApplicationRequest
+): Promise<ApplicationPacket> {
+  const profile = dto.profile ?? getStoredProfile();
+  if (!profile) {
+    throw new Error(
+      'No candidate profile loaded yet. Please ingest your resume or GitHub profile first.'
+    );
+  }
+
+  const job = dto.job ?? (dto.jobId ? getStoredJobById(dto.jobId) : undefined);
+  if (!job || !job.rawText?.trim()) {
+    throw new Error(
+      'No parsed job post found. Please parse a job description or post first.'
+    );
+  }
+
+  const corpus = buildCandidateCorpus(profile);
+  const ats = analyzeAtsAlignment(
+    profile.skills,
+    corpus,
+    job.requiredSkills,
+    job.niceToHaveSkills,
+    job.rawText
+  );
+
+  const rankedProjects = rankProjects(profile.projects, job);
+  const rankedSkills = rankSkills(profile.skills, ats.matchedSkills);
+
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const generationModel =
+    process.env.GEMINI_GENERATION_MODEL?.trim() || 'gemini-2.5-pro';
+
+  let generationMode: 'gemini' | 'deterministic' = 'deterministic';
+  let modelUsed: string | undefined;
+  let aiPayload: GeminiPacketPayload | null = null;
+  const notes: string[] = [];
+
+  if (apiKey) {
+    try {
+      aiPayload = await generateWithGemini(
+        apiKey,
+        generationModel,
+        profile,
+        job,
+        ats,
+        rankedProjects
+      );
+      generationMode = 'gemini';
+      modelUsed = generationModel;
+    } catch (error) {
+      notes.push(
+        `Gemini generation fallback triggered (${
+          error instanceof Error ? error.message : 'API error'
+        }); used deterministic grounded generator.`
+      );
+    }
+  } else {
+    notes.push(
+      'GEMINI_API_KEY is not configured; generated via deterministic grounded kit engine.'
+    );
+  }
+
+  const fallback = buildDeterministicKit(profile, job, ats, rankedProjects);
+
+  const tailoredSummary = aiPayload?.tailoredSummary?.trim() || fallback.tailoredSummary;
+  const coverLetter = aiPayload?.coverLetter?.trim() || fallback.coverLetter;
+  const shortPitch = aiPayload?.shortPitch?.trim() || fallback.shortPitch;
+  const emailSubject = aiPayload?.emailSubject?.trim() || fallback.emailSubject;
+  const emailBody = aiPayload?.emailBody?.trim() || fallback.emailBody;
+  const promptChecklist =
+    aiPayload?.promptChecklist && aiPayload.promptChecklist.length > 0
+      ? aiPayload.promptChecklist
+      : fallback.promptChecklist;
+
+  const groundingNotes = Array.from(
+    new Set([
+      ...notes,
+      ...(aiPayload?.groundingNotes ?? []),
+      ...fallback.groundingNotes,
+    ])
+  );
+
+  const resumeInput = {
+    profile,
+    tailoredSummary,
+    rankedProjects,
+    rankedSkills,
+  };
+
+  const now = new Date().toISOString();
+  const packet: ApplicationPacket = {
+    id: randomUUID(),
+    jobId: job.id,
+    createdAt: now,
+    updatedAt: now,
+    jobTitle: job.title,
+    company: job.company,
+    location: job.location,
+    workMode: job.workMode,
+    sourceUrl: job.sourceUrl,
+    applicationEmail: job.applicationEmail,
+    applicationLink: job.applicationLink,
+    generationMode,
+    modelUsed,
+    ats,
+    tailoredSummary,
+    tailoredMarkdown: buildAtsMarkdown(resumeInput),
+    tailoredPlainText: buildAtsPlainText(resumeInput),
+    tailoredLatex: buildAtsLatex(resumeInput),
+    coverLetter,
+    shortPitch,
+    emailSubject,
+    emailBody,
+    promptChecklist,
+    groundingNotes,
+  };
+
+  return saveStoredApplication(packet);
+}
