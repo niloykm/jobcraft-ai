@@ -56,6 +56,84 @@ export class ProfileService {
     return this.storage.getProfile();
   }
 
+  async parseUploadedFile(file: {
+    originalname: string;
+    mimetype: string;
+    buffer: Buffer;
+  }): Promise<{
+    filename: string;
+    text: string;
+    pageCount?: number;
+    charCount: number;
+  }> {
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      throw new BadRequestException('The uploaded file is empty.');
+    }
+
+    const filename = file.originalname || 'resume';
+    const isPdf =
+      /\.pdf$/i.test(filename) || file.mimetype === 'application/pdf';
+
+    const normalize = (raw: string) =>
+      raw
+        .replace(/\r\n/g, '\n')
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+
+    if (isPdf) {
+      const unpdf = (await (Function('return import("unpdf")')() as Promise<{
+        extractText: (
+          data: Uint8Array,
+          opts?: { mergePages?: boolean }
+        ) => Promise<{ text: string | string[]; totalPages?: number }>;
+      }>));
+      const result = await unpdf.extractText(new Uint8Array(file.buffer), {
+        mergePages: true,
+      });
+      const rawText =
+        typeof result.text === 'string'
+          ? result.text
+          : Array.isArray(result.text)
+            ? result.text.join('\n\n')
+            : '';
+      const text = normalize(rawText);
+
+      if (!text) {
+        throw new BadRequestException(
+          'No selectable text found in this PDF (it may be a scanned image). Please export a text-based PDF or paste your resume text.'
+        );
+      }
+
+      return {
+        filename,
+        text,
+        pageCount: result.totalPages ?? 1,
+        charCount: text.length,
+      };
+    }
+
+    if (
+      !/\.(txt|md|markdown|tex|latex)$/i.test(filename) &&
+      !file.mimetype.startsWith('text/')
+    ) {
+      throw new BadRequestException(
+        'Unsupported file format. Please upload a .pdf, .txt, .md, or .tex file.'
+      );
+    }
+
+    const text = normalize(file.buffer.toString('utf8'));
+    if (!text) {
+      throw new BadRequestException('No readable text found in the uploaded file.');
+    }
+
+    return {
+      filename,
+      text,
+      charCount: text.length,
+    };
+  }
+
   async ingest(dto: IngestProfileRequest): Promise<IngestProfileResponse> {
     const resumeText = dto.resumeText?.trim() ?? '';
     const normalizedUsername = this.extractGitHubUsername(dto.githubUsername);

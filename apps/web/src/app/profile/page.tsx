@@ -21,7 +21,7 @@ import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Accordion } from '@/components/motion/Accordion';
 import { Reveal } from '@/components/motion/Reveal';
 import { SegmentedTabs } from '@/components/motion/SegmentedTabs';
-import { fetchProfile, ingestProfile } from '@/lib/api';
+import { fetchProfile, ingestProfile, parseResumeFile } from '@/lib/api';
 
 type EvidenceTab = 'projects' | 'experience' | 'education';
 
@@ -29,6 +29,7 @@ export default function CandidateProfilePage() {
   const [profile, setProfile] = useState<CandidateProfile | null>(null);
   const [loadingProfile, setLoadingProfile] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [parsingFile, setParsingFile] = useState(false);
 
   const [githubUsername, setGithubUsername] = useState('niloykm');
   const [repoUrlsText, setRepoUrlsText] = useState('');
@@ -100,17 +101,33 @@ export default function CandidateProfilePage() {
     void runIngest();
   }
 
-  function handleFileUpload(event: ChangeEvent<HTMLInputElement>) {
+  async function handleFileUpload(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
+    event.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setResumeText(reader.result);
-        setStatusMessage(`Loaded "${file.name}" into editor. Click Ingest Evidence to parse.`);
-      }
-    };
-    reader.readAsText(file);
+
+    setError(null);
+    setStatusMessage(null);
+    setParsingFile(true);
+
+    try {
+      const parsed = await parseResumeFile(file);
+      setResumeText(parsed.text);
+      const pageLabel = parsed.pageCount
+        ? ` (${parsed.pageCount} page${parsed.pageCount === 1 ? '' : 's'})`
+        : '';
+      setStatusMessage(
+        `Extracted ${parsed.charCount.toLocaleString()} characters from "${parsed.filename}"${pageLabel}. Click Ingest Evidence to parse.`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to extract text from the uploaded file.'
+      );
+    } finally {
+      setParsingFile(false);
+    }
   }
 
   return (
@@ -165,7 +182,7 @@ export default function CandidateProfilePage() {
                 Candidate Inputs
               </h2>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
-                Supports plain text, Markdown, and LaTeX (<code className="font-mono">.tex</code>) resumes plus public GitHub repos.
+                Supports <code className="font-mono">.pdf</code>, plain text, Markdown, and LaTeX (<code className="font-mono">.tex</code>) resumes plus public GitHub repos.
               </p>
             </div>
 
@@ -195,14 +212,19 @@ export default function CandidateProfilePage() {
                   htmlFor="profile-resume"
                   className="block text-sm font-medium text-[var(--text-primary)]"
                 >
-                  Resume Text / Markdown / LaTeX
+                  Resume (PDF / Text / Markdown / LaTeX)
                 </label>
                 <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]">
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>Upload File</span>
+                  {parsingFile ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="h-3.5 w-3.5" />
+                  )}
+                  <span>{parsingFile ? 'Extracting...' : 'Upload PDF / File'}</span>
                   <input
                     type="file"
-                    accept=".txt,.md,.tex,.latex"
+                    accept=".pdf,.txt,.md,.tex,.latex"
+                    disabled={parsingFile}
                     onChange={handleFileUpload}
                     className="sr-only"
                   />
@@ -213,7 +235,7 @@ export default function CandidateProfilePage() {
                 rows={9}
                 value={resumeText}
                 onChange={(e) => setResumeText(e.target.value)}
-                placeholder="Paste your resume text or upload a .tex / .md / .txt file..."
+                placeholder="Paste your resume text or upload a .pdf, .tex, .md, or .txt file..."
                 className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 font-mono text-xs leading-relaxed text-[var(--text-primary)]"
               />
             </div>

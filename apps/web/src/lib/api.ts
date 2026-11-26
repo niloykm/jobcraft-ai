@@ -81,6 +81,43 @@ export async function fetchProfile(): Promise<CandidateProfile | null> {
   return readLocal<CandidateProfile | null>(PROFILE_KEY, null);
 }
 
+export interface ParsedResumeFileResponse {
+  filename: string;
+  text: string;
+  pageCount?: number;
+  charCount: number;
+}
+
+export async function parseResumeFile(
+  file: File
+): Promise<ParsedResumeFileResponse> {
+  const formData = new FormData();
+  formData.append('file', file);
+
+  const response = await fetch(`${API_BASE}/api/profile/parse-file`, {
+    method: 'POST',
+    body: formData,
+    cache: 'no-store',
+  });
+
+  if (!response.ok) {
+    let message = `Unable to extract file (${response.status})`;
+    try {
+      const errBody = (await response.json()) as { message?: string | string[] };
+      if (Array.isArray(errBody.message)) {
+        message = errBody.message.join(', ');
+      } else if (typeof errBody.message === 'string') {
+        message = errBody.message;
+      }
+    } catch {
+      // keep fallback message
+    }
+    throw new Error(message);
+  }
+
+  return (await response.json()) as ParsedResumeFileResponse;
+}
+
 export async function ingestProfile(
   payload: IngestProfileRequest
 ): Promise<IngestProfileResponse> {

@@ -28,6 +28,7 @@ import {
   saveActivePacketId,
   updateApplication,
 } from '@/lib/api';
+import { downloadAtsResumePdf } from '@/lib/pdf';
 
 type KitTab = 'resume' | 'pitch' | 'email' | 'checklist';
 type ResumeFormat = 'markdown' | 'text' | 'latex';
@@ -54,6 +55,7 @@ export default function ApplicationStudioPage() {
   const [draftEmailBody, setDraftEmailBody] = useState('');
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const activePacket = packets.find((p) => p.id === selectedId) ?? packets[0] ?? null;
 
@@ -400,7 +402,7 @@ export default function ApplicationStudioPage() {
               >
                 {kitTab === 'resume' && (
                   <div className="space-y-4">
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
                       <SegmentedTabs
                         layoutId="packet-resume-format-tabs"
                         ariaLabel="Resume export format"
@@ -467,10 +469,36 @@ export default function ApplicationStudioPage() {
                               activeResumeText
                             )
                           }
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)]"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)]"
                         >
                           <Download className="h-3.5 w-3.5" />
                           <span>.{activeExt}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={exportingPdf}
+                          onClick={async () => {
+                            setExportingPdf(true);
+                            try {
+                              await downloadAtsResumePdf(
+                                `${activePacket.company
+                                  .toLowerCase()
+                                  .replace(/[^a-z0-9]+/g, '-')}-resume.pdf`,
+                                draftMarkdown
+                              );
+                            } finally {
+                              setExportingPdf(false);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
+                        >
+                          {exportingPdf ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" />
+                          )}
+                          <span>{exportingPdf ? 'Exporting...' : 'Download .pdf'}</span>
                         </button>
                       </div>
                     </div>
