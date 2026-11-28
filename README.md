@@ -101,7 +101,8 @@ pnpm dev:web   # Next.js Web on http://localhost:3000
 | `GEMINI_EXTRACTION_MODEL` | `gemini-2.5-flash` | Model used for job intake extraction |
 | `GEMINI_GENERATION_MODEL` | `gemini-2.5-pro` | Model used for tailored application packet generation |
 | `GITHUB_TOKEN` | *(unset)* | Optional GitHub PAT for higher GitHub REST API rate limits |
-| `GMAIL_CLIENT_ID` / `SECRET` / `REFRESH_TOKEN` | *(unset)* | Optional OAuth2 creds for server-side Gmail draft creation with PDF attached |
+| `GOOGLE_CLIENT_ID` / `SECRET` / `REDIRECT_URI` | *(unset)* / `http://localhost:3000/api/gmail/callback` | Google OAuth2 (`gmail.compose`) for 1-click Gmail draft creation with attached PDF resume |
+| `GMAIL_CLIENT_ID` / `SECRET` / `REFRESH_TOKEN` | *(unset)* | Optional legacy static OAuth2 credentials for server-side Gmail drafts |
 | `NEXT_PUBLIC_API_URL` | *(unset)* | Empty for Next.js `/api/*` routes, or `http://localhost:4000` for NestJS |
 | `API_PORT` / `CORS_ORIGIN` | `4000` / `http://localhost:3000` | NestJS port and allowed CORS origin(s) |
 | `STORE_FILE_PATH` | `/tmp/jobcraft-ats-store.json` | Optional file store path override for Next.js standalone mode |

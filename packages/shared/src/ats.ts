@@ -1,6 +1,8 @@
 import type {
   AtsMatchBreakdown,
   CandidateProfile,
+  VerifiedEducation,
+  VerifiedExperience,
   VerifiedProject,
 } from './types';
 
@@ -523,6 +525,534 @@ export function escapeLatex(value: string): string {
     .replace(/\^/g, '\\textasciicircum{}');
 }
 
+const PLACEHOLDER_COMPANY_RE =
+  /^(?:company|verified experience|unknown company|employer|organization|n\/a|none|-+)$/i;
+
+export function isPlaceholderCompany(company?: string): boolean {
+  const trimmed = company?.trim();
+  return !trimmed || PLACEHOLDER_COMPANY_RE.test(trimmed);
+}
+
+export function normalizeInlinePunctuation(text: string): string {
+  if (!text) return '';
+  const urls: string[] = [];
+  const masked = text.replace(/https?:\/\/[^\s)>\]"']+/gi, (match) => {
+    const idx = urls.length;
+    urls.push(match);
+    return `\uE000URL${idx}\uE001`;
+  });
+
+  const cleaned = masked
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\s+([,;!?])/g, '$1')
+    .replace(/\s+:(?=\s|$)/g, ':')
+    .replace(/\s+\.(?!NET\b|net\b|js\b|ts\b|tsx\b|jsx\b|env\b|md\b|pdf\b|tex\b|json\b)/g, '.')
+    .replace(/([(\[])\s+/g, '$1')
+    .replace(/\s+([)\]])/g, '$1')
+    .replace(/,\s*,+/g, ',')
+    .replace(/,\s*\./g, '.')
+    .replace(/(?<!\.)\.\.(?!\.)/g, '.')
+    .replace(/\bB\.\s*Sc\.?(?=\s|,|$)/gi, 'B.Sc.')
+    .replace(/\bM\.\s*Sc\.?(?=\s|,|$)/gi, 'M.Sc.')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+
+  return cleaned.replace(/\uE000URL(\d+)\uE001/g, (_m, i: string) => {
+    return urls[Number(i)] ?? '';
+  });
+}
+
+const BOILERPLATE_README_HEADINGS =
+  /^(?:table of contents|contents|installation|setup|getting started|usage|development(?: and build commands)?|build commands|deployment|scripts|environment variables|api reference|contributing|credits(?: and acknowledgments)?|acknowledgments|license|project overview|overview|features|tech stack|screenshots?)$/i;
+
+const BOILERPLATE_README_LINES =
+  /^(?:this template provides a minimal setup to get react working in vite|currently,\s*two official plugins are available)/i;
+
+function stripMarkdownInlineForSummary(line: string): string {
+  return line
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function cleanReadmeText(raw: string, repoName?: string): string | undefined {
+  if (!raw || !raw.trim()) return undefined;
+  const withoutBlocks = raw
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/```[\s\S]*?```/g, '\n')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/<[^>]+>/g, ' ');
+
+  const lines = withoutBlocks.replace(/\r\n/g, '\n').split('\n');
+  const entries: Array<{ text: string; isHeading: boolean }> = [];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || /^[-*_]{3,}$/.test(trimmed)) continue;
+
+    const headingMatch = trimmed.match(/^#{1,6}\s+(.*)$/);
+    const isHeading = Boolean(headingMatch);
+    let text = headingMatch ? headingMatch[1] ?? '' : trimmed;
+    text = text.replace(/^>\s*/, '').replace(/^[-*•+]\s+/, '');
+    text = stripMarkdownInlineForSummary(text);
+    text = normalizeInlinePunctuation(text);
+
+    if (!text) continue;
+    if (isHeading && BOILERPLATE_README_HEADINGS.test(text)) continue;
+    if (!isHeading && BOILERPLATE_README_LINES.test(text)) continue;
+    if (/^https?:\/\/\S+$/i.test(text)) continue;
+
+    entries.push({ text, isHeading });
+  }
+
+  if (entries.length === 0) return undefined;
+
+  const repoKey = repoName?.toLowerCase().replace(/[^a-z0-9]/g, '') || '';
+  const parts: string[] = [];
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const cur = entries[i];
+    if (!cur) continue;
+    const next = entries[i + 1];
+
+    if (cur.isHeading && next) {
+      const curLower = cur.text.toLowerCase();
+      const nextLower = next.text.toLowerCase();
+      if (nextLower.startsWith(curLower)) {
+        continue;
+      }
+      if (
+        repoKey &&
+        i === 0 &&
+        curLower.replace(/[^a-z0-9]/g, '') === repoKey &&
+        entries.length > 1
+      ) {
+        continue;
+      }
+    }
+
+    if (cur.isHeading && next && !/[.!?:—–-]$/.test(cur.text)) {
+      if (!/[—–-]/.test(cur.text) && cur.text.length <= 64) {
+        parts.push(`${cur.text} —`);
+      } else {
+        parts.push(`${cur.text}.`);
+      }
+    } else {
+      parts.push(cur.text);
+    }
+  }
+
+  const joined = normalizeInlinePunctuation(parts.join(' '));
+  return joined ? truncateAtWordBoundary(joined, 380) : undefined;
+}
+
+const PERIOD_HINT_RE =
+  /(?:(?:19|20)\d{2}|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{4}\b|\b(?:present|current|ongoing|in\s+progress|pursuing|expected|uncompleted)\b)/i;
+
+const LOCATION_HINT_RE =
+  /^(?:remote|hybrid|on-?site|worldwide|global|[A-Za-z .'-]+,\s*[A-Za-z .'-]+)$/i;
+
+const DEGREE_HINT_RE =
+  /\b(?:b\.?\s*sc\.?|bsc|b\.?\s*tech|btech|b\.?\s*e\.?|b\.?\s*a\.?|b\.?\s*s\.?|m\.?\s*sc\.?|msc|m\.?\s*tech|m\.?\s*s\.?|m\.?\s*a\.?|mba|ph\.?\s*d|bachelor(?:'s)?|master(?:'s)?|diploma|associate|hsc|ssc|higher\s+secondary|secondary\s+school)\b/i;
+
+const INSTITUTION_HINT_RE =
+  /\b(?:university|institute|college|school|academy|polytechnic|faculty|department)\b/i;
+
+function looksLikePeriodSegment(segment: string): boolean {
+  const s = segment.trim();
+  if (!s || s.length > 52) return false;
+  return PERIOD_HINT_RE.test(s) && !DEGREE_HINT_RE.test(s);
+}
+
+function looksLikeLocationSegment(segment: string): boolean {
+  const s = segment.trim();
+  if (!s || s.length > 48) return false;
+  if (/\b(?:inc|ltd|llc|corp|labs|systems|technologies|solutions|studio)\b/i.test(s)) {
+    return false;
+  }
+  return LOCATION_HINT_RE.test(s);
+}
+
+const DATE_RANGE_RE =
+  /\b(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2}\s*[–—-]\s*(?:(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2}|present|current|ongoing|now|expected(?:\s+\d{4})?)?\b/gi;
+
+function splitResumeHeadingSegments(line: string): string[] {
+  const normalized = line
+    .replace(/^#+\s*/, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .trim();
+
+  const maskedRanges: string[] = [];
+  const masked = normalized.replace(DATE_RANGE_RE, (match) => {
+    const idx = maskedRanges.length;
+    maskedRanges.push(match);
+    return `\uE002DR${idx}\uE003`;
+  });
+
+  return masked
+    .split(/\s*\|\s*|\s+[—–-]\s+/)
+    .map((p) =>
+      p
+        .replace(/\uE002DR(\d+)\uE003/g, (_m, i: string) => maskedRanges[Number(i)] ?? '')
+        .trim()
+    )
+    .filter(Boolean);
+}
+
+function extractTrailingParenMeta(segment: string): {
+  main: string;
+  meta: string[];
+} {
+  const match = segment.match(/^(.*?)\s*\(([^()]+)\)\s*$/);
+  if (!match?.[1] || !match[2]) {
+    return { main: segment.trim(), meta: [] };
+  }
+  const inner = match[2].trim();
+  if (looksLikePeriodSegment(inner) || looksLikeLocationSegment(inner)) {
+    return {
+      main: match[1].trim(),
+      meta: inner
+        .split(/\s*\|\s*/)
+        .map((m) => m.trim())
+        .filter(Boolean),
+    };
+  }
+  return { main: segment.trim(), meta: [] };
+}
+
+export function parseExperienceSection(lines: string[]): VerifiedExperience[] {
+  const experiences: VerifiedExperience[] = [];
+  let curExp: VerifiedExperience | null = null;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    if (/^[-*•]\s+/.test(line)) {
+      const bullet = normalizeInlinePunctuation(line.replace(/^[-*•]\s+/, '').trim());
+      if (!curExp) {
+        curExp = {
+          id: `exp-${experiences.length + 1}`,
+          role: 'Software Developer',
+          company: '',
+          period: '',
+          bullets: [],
+        };
+        experiences.push(curExp);
+      }
+      if (bullet) curExp.bullets.push(bullet);
+      continue;
+    }
+
+    const segments = splitResumeHeadingSegments(line);
+    if (segments.length === 0) continue;
+
+    // Merge two-line PDF headings (e.g. role on line 1, company/period/location on line 2)
+    const isShortMetadataContinuation =
+      curExp !== null &&
+      curExp.bullets.length === 0 &&
+      line.length <= 80 &&
+      (!curExp.company || !curExp.period) &&
+      (segments.some((s) => looksLikePeriodSegment(s)) ||
+        segments.some((s) => looksLikeLocationSegment(s)) ||
+        (segments.length === 1 && !curExp.company && line.length <= 45));
+
+    if (isShortMetadataContinuation && curExp) {
+      for (const seg of segments) {
+        const { main, meta } = extractTrailingParenMeta(seg);
+        for (const token of [main, ...meta].filter(Boolean)) {
+          if (looksLikePeriodSegment(token) && !curExp.period) {
+            curExp.period = normalizeInlinePunctuation(token);
+          } else if (looksLikeLocationSegment(token) && !curExp.location) {
+            curExp.location = normalizeInlinePunctuation(token);
+          } else if (!curExp.company && !isPlaceholderCompany(token)) {
+            curExp.company = normalizeInlinePunctuation(token);
+          } else if (!curExp.location) {
+            curExp.location = normalizeInlinePunctuation(token);
+          }
+        }
+      }
+      continue;
+    }
+
+    const first = extractTrailingParenMeta(segments[0] || '');
+    const role = normalizeInlinePunctuation(first.main || line.replace(/^#+\s*/, '').trim());
+    let company = '';
+    let period = '';
+    let location: string | undefined;
+
+    const remainingTokens: string[] = [...first.meta];
+    for (const seg of segments.slice(1)) {
+      const parsed = extractTrailingParenMeta(seg);
+      if (parsed.main) remainingTokens.push(parsed.main);
+      remainingTokens.push(...parsed.meta);
+    }
+
+    for (const token of remainingTokens) {
+      if (looksLikePeriodSegment(token) && !period) {
+        period = normalizeInlinePunctuation(token);
+      } else if (looksLikeLocationSegment(token) && !location) {
+        location = normalizeInlinePunctuation(token);
+      } else if (!company && !isPlaceholderCompany(token)) {
+        company = normalizeInlinePunctuation(token);
+      } else if (!location) {
+        location = normalizeInlinePunctuation(token);
+      }
+    }
+
+    curExp = {
+      id: `exp-${experiences.length + 1}`,
+      role,
+      company,
+      period,
+      location,
+      bullets: [],
+    };
+    experiences.push(curExp);
+  }
+
+  return experiences;
+}
+
+function normalizeEducationPeriod(raw: string): string {
+  const cleaned = normalizeInlinePunctuation(raw)
+    .replace(/\s*[–—-]\s*$/, ' – Ongoing')
+    .trim();
+  return cleaned;
+}
+
+export function parseEducationSection(lines: string[]): VerifiedEducation[] {
+  const education: VerifiedEducation[] = [];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    const isBullet = /^[-*•]\s+/.test(trimmed);
+    const cleaned = trimmed
+      .replace(/^[-*•#]+\s*/, '')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/__([^_]+)__/g, '$1')
+      .trim();
+
+    if (!cleaned) continue;
+
+    const looksLikeDegree = DEGREE_HINT_RE.test(cleaned);
+    const last = education[education.length - 1];
+
+    // Treat non-degree bullet or continuation line as details/metadata on previous entry
+    if (last && !looksLikeDegree) {
+      if (isBullet) {
+        const detail = normalizeInlinePunctuation(cleaned);
+        last.details = last.details ? `${last.details}; ${detail}` : detail;
+        continue;
+      }
+
+      const contParts = splitResumeHeadingSegments(cleaned);
+      let consumed = false;
+      for (const seg of contParts) {
+        const { main, meta } = extractTrailingParenMeta(seg);
+        for (const token of [main, ...meta].filter(Boolean)) {
+          if (looksLikePeriodSegment(token) && !last.period) {
+            last.period = normalizeEducationPeriod(token);
+            consumed = true;
+          } else if (
+            !last.institution &&
+            (INSTITUTION_HINT_RE.test(token) || (!looksLikePeriodSegment(token) && token.length <= 80))
+          ) {
+            last.institution = normalizeInlinePunctuation(token.replace(/,\s*$/, ''));
+            consumed = true;
+          } else {
+            const detail = normalizeInlinePunctuation(token);
+            last.details = last.details ? `${last.details}; ${detail}` : detail;
+            consumed = true;
+          }
+        }
+      }
+      if (consumed) continue;
+    }
+
+    // Parse a new education entry line
+    const parenExtracted = extractTrailingParenMeta(cleaned);
+    let baseText = parenExtracted.main;
+    let period = parenExtracted.meta.find((m) => looksLikePeriodSegment(m)) || '';
+
+    const segments = splitResumeHeadingSegments(baseText);
+    let degree = '';
+    let institution = '';
+    const extraDetails: string[] = [];
+
+    if (segments.length === 1) {
+      // Handle "B.Sc. in Computer Science, Daffodil International University"
+      const commaParts = (segments[0] || baseText)
+        .split(/,\s+/)
+        .map((p) => p.trim())
+        .filter(Boolean);
+      if (commaParts.length >= 2 && DEGREE_HINT_RE.test(commaParts[0] || '')) {
+        degree = commaParts[0] || '';
+        const rest = commaParts.slice(1);
+        for (const part of rest) {
+          if (looksLikePeriodSegment(part) && !period) {
+            period = part;
+          } else if (!institution) {
+            institution = part;
+          } else {
+            extraDetails.push(part);
+          }
+        }
+      } else {
+        degree = segments[0] || baseText;
+      }
+    } else {
+      degree = segments[0] || baseText;
+      for (const seg of segments.slice(1)) {
+        const sub = extractTrailingParenMeta(seg);
+        for (const token of [sub.main, ...sub.meta].filter(Boolean)) {
+          if (looksLikePeriodSegment(token) && !period) {
+            period = token;
+          } else if (!institution && !isPlaceholderCompany(token)) {
+            institution = token;
+          } else {
+            extraDetails.push(token);
+          }
+        }
+      }
+    }
+
+    education.push({
+      id: `edu-${education.length + 1}`,
+      degree: normalizeInlinePunctuation(degree).replace(/,\s*$/, ''),
+      institution: normalizeInlinePunctuation(institution).replace(/,\s*$/, ''),
+      period: period ? normalizeEducationPeriod(period) : '',
+      details:
+        extraDetails.length > 0
+          ? normalizeInlinePunctuation(extraDetails.join('; '))
+          : undefined,
+    });
+  }
+
+  return education;
+}
+
+export function sanitizeResumeMarkdown(markdown: string): string {
+  if (!markdown || !markdown.trim()) return markdown;
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+  let section = 'header';
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      out.push('');
+      continue;
+    }
+
+    if (trimmed.startsWith('## ')) {
+      const heading = trimmed.slice(3).trim().toLowerCase();
+      if (heading.includes('experience')) section = 'experience';
+      else if (heading.includes('project')) section = 'projects';
+      else if (heading.includes('education')) section = 'education';
+      else if (heading.includes('skill')) section = 'skills';
+      else if (heading.includes('summary')) section = 'summary';
+      else section = 'other';
+      out.push(trimmed);
+      continue;
+    }
+
+    if (trimmed.startsWith('# ')) {
+      out.push(`# ${normalizeInlinePunctuation(trimmed.slice(2))}`);
+      continue;
+    }
+
+    if (trimmed.startsWith('### ')) {
+      let heading = trimmed
+        .slice(4)
+        .replace(
+          /\s+[—–-]\s+(?:Company|Verified Experience|Unknown Company)(?=\s*(?:\(|$))/gi,
+          ''
+        )
+        .replace(/\(\s*\)/g, '')
+        .replace(/\s*[—–|-]\s*$/g, '')
+        .trim();
+      heading = normalizeInlinePunctuation(heading);
+      out.push(`### ${heading}`);
+      continue;
+    }
+
+    const bulletMatch = rawLine.match(/^(\s*[-*]\s+)(.*)$/);
+    if (bulletMatch) {
+      const prefix = bulletMatch[1] || '- ';
+      let content = bulletMatch[2] || '';
+      if (section === 'education') {
+        content = content
+          .replace(/\*\*([^*]+)\*\*\s*,\s*(?=\(|$)/g, '**$1** ')
+          .replace(/,\s*(\([^)]+\))\s*$/g, ' $1')
+          .replace(/\(\s*(\d{4})\s*[–—-]\s*\)/g, '($1 – Ongoing)')
+          .replace(/,\s*$/g, '')
+          .trim();
+      }
+      content = normalizeInlinePunctuation(content);
+      out.push(`${prefix}${content}`);
+      continue;
+    }
+
+    out.push(normalizeInlinePunctuation(trimmed));
+  }
+
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
+}
+
+export function extractCandidateNameFromMarkdown(markdown: string): string | undefined {
+  for (const line of markdown.replace(/\r\n/g, '\n').split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('# ')) {
+      const name = stripMarkdownInlineForSummary(trimmed.slice(2)).trim();
+      if (name) return name;
+    }
+  }
+  return undefined;
+}
+
+function toFilenameToken(raw: string, maxLen: number): string {
+  const cleaned = raw
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Za-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!cleaned) return '';
+  if (cleaned.length <= maxLen) return cleaned;
+  const sliced = cleaned.slice(0, maxLen);
+  const lastUnderscore = sliced.lastIndexOf('_');
+  const boundary =
+    lastUnderscore >= Math.floor(maxLen * 0.55)
+      ? sliced.slice(0, lastUnderscore)
+      : sliced;
+  return boundary.replace(/_+$/g, '');
+}
+
+export function buildResumeFilename(
+  candidateName?: string,
+  company?: string,
+  role?: string,
+  ext = 'pdf'
+): string {
+  const nameToken = toFilenameToken(candidateName || 'Candidate', 36) || 'Candidate';
+  const safeCompany = isPlaceholderCompany(company) ? '' : company || '';
+  const companyToken = toFilenameToken(safeCompany, 30);
+  const roleToken = toFilenameToken(role || '', 36);
+  const safeExt = ext.replace(/^\./, '').toLowerCase() || 'pdf';
+
+  const parts = [nameToken, companyToken, roleToken, 'Resume'].filter(Boolean);
+  return `${parts.join('_')}.${safeExt}`;
+}
+
 export interface AtsBuildInput {
   profile: CandidateProfile;
   tailoredSummary: string;
@@ -547,20 +1077,31 @@ export function buildAtsMarkdown(input: AtsBuildInput): string {
   const lines: string[] = [];
   const contacts = getContactParts(profile);
 
-  lines.push(`# ${profile.fullName}`);
+  lines.push(`# ${normalizeInlinePunctuation(profile.fullName)}`);
   if (contacts.length > 0) lines.push(contacts.join(' | '));
   lines.push('');
 
   lines.push('## Summary');
-  lines.push(tailoredSummary.trim() || profile.summary);
+  lines.push(normalizeInlinePunctuation(tailoredSummary.trim() || profile.summary));
   lines.push('');
 
   if (profile.experiences.length > 0) {
     lines.push('## Experience');
     for (const exp of profile.experiences) {
-      const meta = [exp.period, exp.location].filter(Boolean).join(' | ');
-      lines.push(`### ${exp.role} — ${exp.company}${meta ? ` (${meta})` : ''}`);
-      for (const bullet of exp.bullets) lines.push(`- ${bullet}`);
+      const role = normalizeInlinePunctuation(exp.role);
+      const company = isPlaceholderCompany(exp.company)
+        ? ''
+        : normalizeInlinePunctuation(exp.company);
+      const meta = [exp.period, exp.location]
+        .map((m) => normalizeInlinePunctuation(m || ''))
+        .filter(Boolean)
+        .join(' | ');
+      const title = company ? `${role} — ${company}` : role;
+      lines.push(`### ${title}${meta ? ` (${meta})` : ''}`);
+      for (const bullet of exp.bullets) {
+        const cleanBullet = normalizeInlinePunctuation(bullet);
+        if (cleanBullet) lines.push(`- ${cleanBullet}`);
+      }
       lines.push('');
     }
   }
@@ -577,13 +1118,16 @@ export function buildAtsMarkdown(input: AtsBuildInput): string {
           ? `### [${proj.name}](${proj.url})${techLine}`
           : `### ${proj.name}${techLine}`
       );
-      const bullets =
+      const rawBullets =
         proj.highlights.length > 0
           ? proj.highlights
           : proj.description
             ? [proj.description]
             : [];
-      for (const bullet of bullets.slice(0, 4)) lines.push(`- ${bullet}`);
+      const uniqueBullets = Array.from(
+        new Set(rawBullets.map((b) => normalizeInlinePunctuation(b)).filter(Boolean))
+      );
+      for (const bullet of uniqueBullets.slice(0, 4)) lines.push(`- ${bullet}`);
       lines.push('');
     }
   }
@@ -597,10 +1141,15 @@ export function buildAtsMarkdown(input: AtsBuildInput): string {
   if (profile.education.length > 0) {
     lines.push('## Education');
     for (const edu of profile.education) {
-      lines.push(
-        `- **${edu.degree}**, ${edu.institution}${edu.period ? ` (${edu.period})` : ''}`
-      );
-      if (edu.details) lines.push(`  - ${edu.details}`);
+      const degree = normalizeInlinePunctuation(edu.degree).replace(/,\s*$/, '');
+      const institution = normalizeInlinePunctuation(edu.institution).replace(/,\s*$/, '');
+      const period = edu.period ? normalizeEducationPeriod(edu.period) : '';
+      const heading = institution ? `**${degree}**, ${institution}` : `**${degree}**`;
+      lines.push(`- ${heading}${period ? ` (${period})` : ''}`);
+      if (edu.details) {
+        const cleanDetails = normalizeInlinePunctuation(edu.details);
+        if (cleanDetails) lines.push(`  - ${cleanDetails}`);
+      }
     }
     lines.push('');
   }
@@ -613,20 +1162,31 @@ export function buildAtsPlainText(input: AtsBuildInput): string {
   const lines: string[] = [];
   const contacts = getContactParts(profile);
 
-  lines.push(profile.fullName.toUpperCase());
+  lines.push(normalizeInlinePunctuation(profile.fullName).toUpperCase());
   if (contacts.length > 0) lines.push(contacts.join(' | '));
   lines.push('');
 
   lines.push('SUMMARY');
-  lines.push(tailoredSummary.trim() || profile.summary);
+  lines.push(normalizeInlinePunctuation(tailoredSummary.trim() || profile.summary));
   lines.push('');
 
   if (profile.experiences.length > 0) {
     lines.push('EXPERIENCE');
     for (const exp of profile.experiences) {
-      const meta = [exp.period, exp.location].filter(Boolean).join(' | ');
-      lines.push(`${exp.role} - ${exp.company}${meta ? ` (${meta})` : ''}`);
-      for (const bullet of exp.bullets) lines.push(`* ${bullet}`);
+      const role = normalizeInlinePunctuation(exp.role);
+      const company = isPlaceholderCompany(exp.company)
+        ? ''
+        : normalizeInlinePunctuation(exp.company);
+      const meta = [exp.period, exp.location]
+        .map((m) => normalizeInlinePunctuation(m || ''))
+        .filter(Boolean)
+        .join(' | ');
+      const title = company ? `${role} - ${company}` : role;
+      lines.push(`${title}${meta ? ` (${meta})` : ''}`);
+      for (const bullet of exp.bullets) {
+        const cleanBullet = normalizeInlinePunctuation(bullet);
+        if (cleanBullet) lines.push(`* ${cleanBullet}`);
+      }
       lines.push('');
     }
   }
@@ -639,13 +1199,16 @@ export function buildAtsPlainText(input: AtsBuildInput): string {
           ? ` [${proj.technologies.slice(0, 6).join(', ')}]`
           : '';
       lines.push(`${proj.name}${techLine}${proj.url ? ` - ${proj.url}` : ''}`);
-      const bullets =
+      const rawBullets =
         proj.highlights.length > 0
           ? proj.highlights
           : proj.description
             ? [proj.description]
             : [];
-      for (const bullet of bullets.slice(0, 4)) lines.push(`* ${bullet}`);
+      const uniqueBullets = Array.from(
+        new Set(rawBullets.map((b) => normalizeInlinePunctuation(b)).filter(Boolean))
+      );
+      for (const bullet of uniqueBullets.slice(0, 4)) lines.push(`* ${bullet}`);
       lines.push('');
     }
   }
@@ -659,10 +1222,15 @@ export function buildAtsPlainText(input: AtsBuildInput): string {
   if (profile.education.length > 0) {
     lines.push('EDUCATION');
     for (const edu of profile.education) {
-      lines.push(
-        `${edu.degree}, ${edu.institution}${edu.period ? ` (${edu.period})` : ''}`
-      );
-      if (edu.details) lines.push(`* ${edu.details}`);
+      const degree = normalizeInlinePunctuation(edu.degree).replace(/,\s*$/, '');
+      const institution = normalizeInlinePunctuation(edu.institution).replace(/,\s*$/, '');
+      const period = edu.period ? normalizeEducationPeriod(edu.period) : '';
+      const heading = institution ? `${degree}, ${institution}` : degree;
+      lines.push(`${heading}${period ? ` (${period})` : ''}`);
+      if (edu.details) {
+        const cleanDetails = normalizeInlinePunctuation(edu.details);
+        if (cleanDetails) lines.push(`* ${cleanDetails}`);
+      }
     }
     lines.push('');
   }
@@ -683,7 +1251,7 @@ export function buildAtsLatex(input: AtsBuildInput): string {
     '\\setlength{\\parindent}{0pt}',
     '\\setlist[itemize]{nosep,leftmargin=1.4em}',
     '\\begin{document}',
-    `{\\LARGE\\textbf{${escapeLatex(profile.fullName)}}}\\\\[3pt]`,
+    `{\\LARGE\\textbf{${escapeLatex(normalizeInlinePunctuation(profile.fullName))}}}\\\\[3pt]`,
   ];
 
   if (contacts.length > 0) {
@@ -691,21 +1259,32 @@ export function buildAtsLatex(input: AtsBuildInput): string {
   }
 
   sections.push('\\section*{Summary}');
-  sections.push(escapeLatex(tailoredSummary.trim() || profile.summary));
+  sections.push(
+    escapeLatex(normalizeInlinePunctuation(tailoredSummary.trim() || profile.summary))
+  );
   sections.push('');
 
   if (profile.experiences.length > 0) {
     sections.push('\\section*{Experience}');
     for (const exp of profile.experiences) {
-      const meta = [exp.period, exp.location].filter(Boolean).join(' | ');
-      sections.push(
-        `\\textbf{${escapeLatex(exp.role)}} --- ${escapeLatex(exp.company)}${
-          meta ? ` \\hfill ${escapeLatex(meta)}` : ''
-        }`
-      );
+      const role = normalizeInlinePunctuation(exp.role);
+      const company = isPlaceholderCompany(exp.company)
+        ? ''
+        : normalizeInlinePunctuation(exp.company);
+      const meta = [exp.period, exp.location]
+        .map((m) => normalizeInlinePunctuation(m || ''))
+        .filter(Boolean)
+        .join(' | ');
+      const title = company
+        ? `\\textbf{${escapeLatex(role)}} --- ${escapeLatex(company)}`
+        : `\\textbf{${escapeLatex(role)}}`;
+      sections.push(`${title}${meta ? ` \\hfill ${escapeLatex(meta)}` : ''}`);
       if (exp.bullets.length > 0) {
         sections.push('\\begin{itemize}');
-        for (const b of exp.bullets) sections.push(`  \\item ${escapeLatex(b)}`);
+        for (const b of exp.bullets) {
+          const cleanBullet = normalizeInlinePunctuation(b);
+          if (cleanBullet) sections.push(`  \\item ${escapeLatex(cleanBullet)}`);
+        }
         sections.push('\\end{itemize}');
       }
       sections.push('');
@@ -723,15 +1302,20 @@ export function buildAtsLatex(input: AtsBuildInput): string {
         ? ` \\hfill \\href{${proj.url}}{${escapeLatex(proj.url)}}`
         : '';
       sections.push(`\\textbf{${escapeLatex(proj.name)}}${techLine}${urlNote}`);
-      const bullets =
+      const rawBullets =
         proj.highlights.length > 0
           ? proj.highlights
           : proj.description
             ? [proj.description]
             : [];
-      if (bullets.length > 0) {
+      const uniqueBullets = Array.from(
+        new Set(rawBullets.map((b) => normalizeInlinePunctuation(b)).filter(Boolean))
+      );
+      if (uniqueBullets.length > 0) {
         sections.push('\\begin{itemize}');
-        for (const b of bullets.slice(0, 4)) sections.push(`  \\item ${escapeLatex(b)}`);
+        for (const b of uniqueBullets.slice(0, 4)) {
+          sections.push(`  \\item ${escapeLatex(b)}`);
+        }
         sections.push('\\end{itemize}');
       }
       sections.push('');
@@ -748,10 +1332,16 @@ export function buildAtsLatex(input: AtsBuildInput): string {
     sections.push('\\section*{Education}');
     sections.push('\\begin{itemize}');
     for (const edu of profile.education) {
+      const degree = normalizeInlinePunctuation(edu.degree).replace(/,\s*$/, '');
+      const institution = normalizeInlinePunctuation(edu.institution).replace(/,\s*$/, '');
+      const period = edu.period ? normalizeEducationPeriod(edu.period) : '';
+      const heading = institution
+        ? `\\textbf{${escapeLatex(degree)}}, ${escapeLatex(institution)}`
+        : `\\textbf{${escapeLatex(degree)}}`;
       sections.push(
-        `  \\item \\textbf{${escapeLatex(edu.degree)}}, ${escapeLatex(
-          edu.institution
-        )}${edu.period ? ` (${escapeLatex(edu.period)})` : ''}`
+        `  \\item ${heading}${period ? ` (${escapeLatex(period)})` : ''}${
+          edu.details ? ` — ${escapeLatex(normalizeInlinePunctuation(edu.details))}` : ''
+        }`
       );
     }
     sections.push('\\end{itemize}');
@@ -838,15 +1428,18 @@ export function truncateAtWordBoundary(text: string, maxLength: number): string 
  */
 export function markdownToPlainText(markdown: string): string {
   const cleanInline = (raw: string) =>
-    raw
-      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1 ($2)')
-      .replace(/\*\*([^*]+)\*\*/g, '$1')
-      .replace(/__([^_]+)__/g, '$1')
-      .replace(/`([^`]+)`/g, '$1')
-      .replace(/\*([^*]+)\*/g, '$1')
-      .trim();
+    normalizeInlinePunctuation(
+      raw
+        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1 ($2)')
+        .replace(/\*\*([^*]+)\*\*/g, '$1')
+        .replace(/__([^_]+)__/g, '$1')
+        .replace(/`([^`]+)`/g, '$1')
+        .replace(/\*([^*]+)\*/g, '$1')
+        .trim()
+    );
 
-  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  const sanitized = sanitizeResumeMarkdown(markdown);
+  const lines = sanitized.replace(/\r\n/g, '\n').split('\n');
   const out: string[] = [];
 
   for (const rawLine of lines) {

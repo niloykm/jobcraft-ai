@@ -4,19 +4,32 @@ import { Injectable } from '@nestjs/common';
 import type {
   ApplicationPacket,
   CandidateProfile,
+  GmailOAuthTokens,
   ParsedJobPost,
 } from '@jobcraft/shared';
+
+interface GmailOAuthStateEntry {
+  state: string;
+  returnTo: string;
+  createdAt: number;
+}
 
 interface StoreData {
   profile: CandidateProfile | null;
   jobs: ParsedJobPost[];
   applications: ApplicationPacket[];
+  gmailTokens?: GmailOAuthTokens | null;
+  gmailOAuthStates?: GmailOAuthStateEntry[];
 }
+
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 
 const DEFAULT_STORE: StoreData = {
   profile: null,
   jobs: [],
   applications: [],
+  gmailTokens: null,
+  gmailOAuthStates: [],
 };
 
 @Injectable()
@@ -48,6 +61,10 @@ export class StorageService {
         jobs: Array.isArray(parsed.jobs) ? parsed.jobs : [],
         applications: Array.isArray(parsed.applications)
           ? parsed.applications
+          : [],
+        gmailTokens: parsed.gmailTokens ?? null,
+        gmailOAuthStates: Array.isArray(parsed.gmailOAuthStates)
+          ? parsed.gmailOAuthStates
           : [],
       };
     } catch {
@@ -129,5 +146,49 @@ export class StorageService {
     store.applications = next;
     this.writeStore(store);
     return true;
+  }
+
+  getGmailTokens(): GmailOAuthTokens | null {
+    return this.readStore().gmailTokens ?? null;
+  }
+
+  saveGmailTokens(tokens: GmailOAuthTokens): GmailOAuthTokens {
+    const store = this.readStore();
+    store.gmailTokens = tokens;
+    this.writeStore(store);
+    return tokens;
+  }
+
+  clearGmailTokens(): void {
+    const store = this.readStore();
+    store.gmailTokens = null;
+    this.writeStore(store);
+  }
+
+  saveGmailOAuthState(state: string, returnTo: string): void {
+    const store = this.readStore();
+    const now = Date.now();
+    const fresh = (store.gmailOAuthStates ?? []).filter(
+      (entry) => now - entry.createdAt <= OAUTH_STATE_TTL_MS && entry.state !== state
+    );
+    store.gmailOAuthStates = [
+      ...fresh.slice(-19),
+      { state, returnTo, createdAt: now },
+    ];
+    this.writeStore(store);
+  }
+
+  consumeGmailOAuthState(state: string): { returnTo: string } | null {
+    const store = this.readStore();
+    const now = Date.now();
+    const entries = store.gmailOAuthStates ?? [];
+    const match = entries.find(
+      (entry) => entry.state === state && now - entry.createdAt <= OAUTH_STATE_TTL_MS
+    );
+    store.gmailOAuthStates = entries.filter(
+      (entry) => entry.state !== state && now - entry.createdAt <= OAUTH_STATE_TTL_MS
+    );
+    this.writeStore(store);
+    return match ? { returnTo: match.returnTo } : null;
   }
 }

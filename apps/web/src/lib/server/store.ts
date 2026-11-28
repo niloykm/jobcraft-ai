@@ -3,14 +3,25 @@ import { dirname } from 'path';
 import type {
   ApplicationPacket,
   CandidateProfile,
+  GmailOAuthTokens,
   ParsedJobPost,
 } from '@jobcraft/shared';
+
+interface GmailOAuthStateEntry {
+  state: string;
+  returnTo: string;
+  createdAt: number;
+}
 
 interface StoreData {
   profile: CandidateProfile | null;
   jobs: ParsedJobPost[];
   applications: ApplicationPacket[];
+  gmailTokens?: GmailOAuthTokens | null;
+  gmailOAuthStates?: GmailOAuthStateEntry[];
 }
+
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 
 const STORE_PATH =
   process.env.STORE_FILE_PATH?.trim() || '/tmp/jobcraft-ats-store.json';
@@ -19,6 +30,8 @@ let memoryStore: StoreData = {
   profile: null,
   jobs: [],
   applications: [],
+  gmailTokens: null,
+  gmailOAuthStates: [],
 };
 
 function readStore(): StoreData {
@@ -30,6 +43,10 @@ function readStore(): StoreData {
       profile: parsed.profile ?? null,
       jobs: Array.isArray(parsed.jobs) ? parsed.jobs : [],
       applications: Array.isArray(parsed.applications) ? parsed.applications : [],
+      gmailTokens: parsed.gmailTokens ?? null,
+      gmailOAuthStates: Array.isArray(parsed.gmailOAuthStates)
+        ? parsed.gmailOAuthStates
+        : [],
     };
     return memoryStore;
   } catch {
@@ -110,4 +127,47 @@ export function deleteStoredApplication(id: string): boolean {
   if (next.length === store.applications.length) return false;
   writeStore({ ...store, applications: next });
   return true;
+}
+
+export function getStoredGmailTokens(): GmailOAuthTokens | null {
+  return readStore().gmailTokens ?? null;
+}
+
+export function saveStoredGmailTokens(tokens: GmailOAuthTokens): GmailOAuthTokens {
+  const store = readStore();
+  writeStore({ ...store, gmailTokens: tokens });
+  return tokens;
+}
+
+export function clearStoredGmailTokens(): void {
+  const store = readStore();
+  writeStore({ ...store, gmailTokens: null });
+}
+
+export function saveStoredGmailOAuthState(state: string, returnTo: string): void {
+  const store = readStore();
+  const now = Date.now();
+  const fresh = (store.gmailOAuthStates ?? []).filter(
+    (entry) => now - entry.createdAt <= OAUTH_STATE_TTL_MS && entry.state !== state
+  );
+  writeStore({
+    ...store,
+    gmailOAuthStates: [...fresh.slice(-19), { state, returnTo, createdAt: now }],
+  });
+}
+
+export function consumeStoredGmailOAuthState(
+  state: string
+): { returnTo: string } | null {
+  const store = readStore();
+  const now = Date.now();
+  const entries = store.gmailOAuthStates ?? [];
+  const match = entries.find(
+    (entry) => entry.state === state && now - entry.createdAt <= OAUTH_STATE_TTL_MS
+  );
+  const remaining = entries.filter(
+    (entry) => entry.state !== state && now - entry.createdAt <= OAUTH_STATE_TTL_MS
+  );
+  writeStore({ ...store, gmailOAuthStates: remaining });
+  return match ? { returnTo: match.returnTo } : null;
 }

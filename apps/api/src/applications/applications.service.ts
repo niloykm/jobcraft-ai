@@ -6,8 +6,9 @@ import {
   buildAtsLatex,
   buildAtsMarkdown,
   buildAtsPlainText,
+  isPlaceholderCompany,
   markdownToPlainText,
-  resolveBrandConfig,
+  normalizeInlinePunctuation,
   type ApplicationPacket,
   type AtsMatchBreakdown,
   type CandidateProfile,
@@ -19,6 +20,7 @@ import {
   type UpdateApplicationRequest,
   type VerifiedProject,
 } from '@jobcraft/shared';
+import { GmailService } from '../gmail/gmail.service';
 import { StorageService } from '../storage/storage.service';
 
 interface GeminiPacketPayload {
@@ -59,7 +61,10 @@ function stripJsonCodeFences(raw: string): string {
 
 @Injectable()
 export class ApplicationsService {
-  constructor(private readonly storage: StorageService) {}
+  constructor(
+    private readonly storage: StorageService,
+    private readonly gmailService: GmailService
+  ) {}
 
   getAll(): ApplicationPacket[] {
     return this.storage.getApplications();
@@ -100,101 +105,7 @@ export class ApplicationsService {
   async createGmailDraft(
     dto: CreateGmailDraftRequest
   ): Promise<CreateGmailDraftResponse> {
-    const clientId = process.env.GMAIL_CLIENT_ID?.trim();
-    const clientSecret = process.env.GMAIL_CLIENT_SECRET?.trim();
-    const refreshToken = process.env.GMAIL_REFRESH_TOKEN?.trim();
-
-    if (!clientId || !clientSecret || !refreshToken) {
-      throw new BadRequestException(
-        'Gmail OAuth credentials are not configured on the server. Use "Open in Gmail" directly or set GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, and GMAIL_REFRESH_TOKEN.'
-      );
-    }
-
-    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        client_id: clientId,
-        client_secret: clientSecret,
-        refresh_token: refreshToken,
-        grant_type: 'refresh_token',
-      }),
-    });
-
-    if (!tokenRes.ok) {
-      throw new BadRequestException(
-        `Unable to refresh Gmail OAuth token (HTTP ${tokenRes.status}).`
-      );
-    }
-
-    const tokenData = (await tokenRes.json()) as { access_token?: string };
-    if (!tokenData.access_token) {
-      throw new BadRequestException('Gmail OAuth token response omitted access_token.');
-    }
-
-    const brand = resolveBrandConfig(process.env);
-    const safeTo = dto.to.replace(/[\r\n]/g, '').trim();
-    const safeSubject = dto.subject.replace(/[\r\n]/g, '').trim();
-    const boundary = `${brand.storagePrefix}_${randomUUID().replace(/-/g, '')}`;
-    const safeFilename = (dto.filename || 'tailored-resume.md')
-      .replace(/[^A-Za-z0-9._-]/g, '-')
-      .replace(/(?:\.(?:pdf|md))?$/i, '.md');
-
-    const rawMime = dto.resumeMarkdown?.trim()
-      ? [
-          `To: ${safeTo}`,
-          `Subject: ${safeSubject}`,
-          'MIME-Version: 1.0',
-          `Content-Type: multipart/mixed; boundary="${boundary}"`,
-          '',
-          `--${boundary}`,
-          'Content-Type: text/plain; charset="UTF-8"',
-          '',
-          dto.body,
-          '',
-          `--${boundary}`,
-          `Content-Type: text/markdown; charset="UTF-8"; name="${safeFilename}"`,
-          `Content-Disposition: attachment; filename="${safeFilename}"`,
-          'Content-Transfer-Encoding: base64',
-          '',
-          Buffer.from(dto.resumeMarkdown, 'utf8').toString('base64'),
-          `--${boundary}--`,
-        ].join('\r\n')
-      : [
-          `To: ${safeTo}`,
-          `Subject: ${safeSubject}`,
-          'Content-Type: text/plain; charset="UTF-8"',
-          '',
-          dto.body,
-        ].join('\r\n');
-
-    const draftRes = await fetch(
-      'https://gmail.googleapis.com/gmail/v1/users/me/drafts',
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${tokenData.access_token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          message: {
-            raw: Buffer.from(rawMime, 'utf8').toString('base64url'),
-          },
-        }),
-      }
-    );
-
-    if (!draftRes.ok) {
-      throw new BadRequestException(
-        `Gmail Draft creation failed (HTTP ${draftRes.status}).`
-      );
-    }
-
-    const draftData = (await draftRes.json()) as { id?: string };
-    return {
-      draftId: draftData.id || 'created',
-      gmailDraftUrl: 'https://mail.google.com/mail/u/0/#drafts',
-    };
+    return this.gmailService.createDraft(dto);
   }
 
   delete(id: string): { deleted: boolean; id: string } {
@@ -410,6 +321,7 @@ export class ApplicationsService {
       'STRICT GROUNDING RULES:',
       '1. ONLY reference facts, employers, degrees, projects, technologies, and metrics explicitly present in VERIFIED_CANDIDATE_EVIDENCE.',
       '2. NEVER invent employers, titles, dates, metrics, or unverified skills.',
+      '3. Preserve exact education status (e.g., Ongoing, In Progress, Pursuing, Expected, or uncompleted coursework). NEVER fabricate graduation years or claim an ongoing/uncompleted degree is completed.',
       '',
       `TARGET_ROLE: ${job.title} at ${job.company} (${job.location})`,
       `MATCHED_SKILLS: ${ats.matchedSkills.join(', ') || 'None'}`,
@@ -538,7 +450,7 @@ export class ApplicationsService {
       }`,
       topProjects.length > 0
         ? `Across recent builds including ${projectSummary}, I have focused on clean application architecture, dependable interfaces, and maintainable code.`
-        : profile.experiences[0]
+        : profile.experiences[0] && !isPlaceholderCompany(profile.experiences[0].company)
           ? `Across prior work at ${profile.experiences[0].company}, I focused on reliable engineering delivery and maintainable code.`
           : 'I prioritize clear engineering architecture, reliable implementation, and thorough verification.',
       ats.adjacentSkills.length > 0 || ats.missingRequiredSkills.length > 0
@@ -614,7 +526,7 @@ export class ApplicationsService {
       {
         prompt: 'Relevant Project Highlight',
         answer: topProjects[0]
-          ? `${topProjects[0].name} — ${topProjects[0].description}${
+          ? `${topProjects[0].name} — ${normalizeInlinePunctuation(topProjects[0].description)}${
               topProjects[0].url ? ` (${topProjects[0].url})` : ''
             }`
           : 'Add or ingest project repositories to surface a direct project reference.',

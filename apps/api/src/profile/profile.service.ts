@@ -1,7 +1,11 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import {
+  cleanReadmeText,
   extractSkillsFromText,
+  normalizeInlinePunctuation,
   normalizeSkillName,
+  parseEducationSection,
+  parseExperienceSection,
   resolveBrandConfig,
   truncateAtWordBoundary,
   type CandidateProfile,
@@ -399,7 +403,7 @@ export class ProfileService {
     const readmeEntries = await Promise.allSettled(
       candidateRepos.slice(0, 6).map(async (repo) => ({
         id: repo.id,
-        excerpt: await this.fetchRepoReadmeExcerpt(repo.full_name),
+        excerpt: await this.fetchRepoReadmeExcerpt(repo.full_name, repo.name),
       }))
     );
 
@@ -430,14 +434,22 @@ export class ProfileService {
       }
       for (const s of techSet) skills.add(s);
 
+      const cleanRepoDesc = repo.description
+        ? normalizeInlinePunctuation(repo.description)
+        : '';
       const highlights: string[] = [];
-      if (repo.description) highlights.push(repo.description);
+      if (cleanRepoDesc) highlights.push(cleanRepoDesc);
       if (readmeExcerpt) {
         const sentence = readmeExcerpt
           .split(/(?<=[.!?])\s+/)
           .find((s) => s.trim().length >= 24);
-        if (sentence && sentence !== repo.description) {
-          highlights.push(sentence.trim());
+        const cleanSentence = sentence ? normalizeInlinePunctuation(sentence) : '';
+        if (
+          cleanSentence &&
+          cleanSentence.toLowerCase() !== cleanRepoDesc.toLowerCase() &&
+          !(cleanRepoDesc && cleanSentence.toLowerCase().startsWith(cleanRepoDesc.toLowerCase()))
+        ) {
+          highlights.push(cleanSentence);
         }
       }
 
@@ -447,7 +459,7 @@ export class ProfileService {
         source: 'github',
         url: repo.html_url,
         description:
-          repo.description?.trim() ||
+          cleanRepoDesc ||
           (readmeExcerpt ? truncateAtWordBoundary(readmeExcerpt, 180) : '') ||
           `Public ${repo.language || 'software'} repository on GitHub.`,
         highlights,
@@ -493,7 +505,7 @@ export class ProfileService {
           continue;
         }
         const repo = (await res.json()) as GitHubRepo;
-        const readmeExcerpt = await this.fetchRepoReadmeExcerpt(repo.full_name);
+        const readmeExcerpt = await this.fetchRepoReadmeExcerpt(repo.full_name, repo.name);
         const combined = [
           repo.name,
           repo.description ?? '',
@@ -509,16 +521,19 @@ export class ProfileService {
         }
         for (const s of techSet) skills.add(s);
 
+        const cleanRepoDesc = repo.description
+          ? normalizeInlinePunctuation(repo.description)
+          : '';
         projects.push({
           id: `gh-${repo.id}`,
           name: repo.name,
           source: 'github',
           url: repo.html_url,
           description:
-            repo.description?.trim() ||
+            cleanRepoDesc ||
             (readmeExcerpt ? truncateAtWordBoundary(readmeExcerpt, 180) : '') ||
             'Public GitHub repository.',
-          highlights: repo.description ? [repo.description] : [],
+          highlights: cleanRepoDesc ? [cleanRepoDesc] : [],
           technologies: Array.from(techSet).slice(0, 10),
           stars: repo.stargazers_count,
           language: repo.language ?? undefined,
@@ -538,7 +553,10 @@ export class ProfileService {
     return { projects, skills: Array.from(skills), warnings };
   }
 
-  private async fetchRepoReadmeExcerpt(fullName: string): Promise<string | undefined> {
+  private async fetchRepoReadmeExcerpt(
+    fullName: string,
+    repoName?: string
+  ): Promise<string | undefined> {
     try {
       const res = await fetch(`https://api.github.com/repos/${fullName}/readme`, {
         headers: {
@@ -549,16 +567,7 @@ export class ProfileService {
       });
       if (!res.ok) return undefined;
       const raw = await res.text();
-      const cleaned = raw
-        .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
-        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/```[\s\S]*?```/g, ' ')
-        .replace(/^[#>\s*-]+/gm, '')
-        .replace(/[#*`~_]{1,}/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      return cleaned ? truncateAtWordBoundary(cleaned, 380) : undefined;
+      return cleanReadmeText(raw, repoName);
     } catch {
       return undefined;
     }
@@ -685,42 +694,13 @@ export class ProfileService {
       sections[current].push(line);
     }
 
-    const experiences: VerifiedExperience[] = [];
-    let curExp: VerifiedExperience | null = null;
-    for (const line of sections.experience) {
-      if (/^[-*•]\s+/.test(line)) {
-        const bullet = line.replace(/^[-*•]\s+/, '').trim();
-        if (!curExp) {
-          curExp = {
-            id: `exp-${experiences.length + 1}`,
-            role: 'Software Developer',
-            company: 'Verified Experience',
-            period: '',
-            bullets: [],
-          };
-          experiences.push(curExp);
-        }
-        if (bullet) curExp.bullets.push(bullet);
-        continue;
-      }
-      const cleaned = line.replace(/^#+\s*/, '').trim();
-      const parts = cleaned.split(/\s+[—–]\s+|\s*\|\s*/).map((p) => p.trim());
-      curExp = {
-        id: `exp-${experiences.length + 1}`,
-        role: parts[0] || cleaned,
-        company: parts[1] || 'Company',
-        period: parts[2] || '',
-        location: parts[3],
-        bullets: [],
-      };
-      experiences.push(curExp);
-    }
+    const experiences = parseExperienceSection(sections.experience);
 
     const projects: VerifiedProject[] = [];
     let curProj: VerifiedProject | null = null;
     for (const line of sections.projects) {
       if (/^[-*•]\s+/.test(line)) {
-        const bullet = line.replace(/^[-*•]\s+/, '').trim();
+        const bullet = normalizeInlinePunctuation(line.replace(/^[-*•]\s+/, '').trim());
         if (!curProj) {
           curProj = {
             id: `res-proj-${projects.length + 1}`,
@@ -749,35 +729,17 @@ export class ProfileService {
       const techLine = parts.slice(1).join(', ');
       curProj = {
         id: `res-proj-${projects.length + 1}`,
-        name,
+        name: normalizeInlinePunctuation(name),
         source: 'resume',
         url: urlMatch?.[0],
-        description: techLine || name,
+        description: normalizeInlinePunctuation(techLine || name),
         highlights: [],
         technologies: extractSkillsFromText(`${name} ${techLine}`),
       };
       projects.push(curProj);
     }
 
-    const education: VerifiedEducation[] = [];
-    for (const line of sections.education) {
-      if (/^[-*•]\s+/.test(line) && education.length > 0) {
-        const last = education[education.length - 1];
-        if (last) {
-          const detail = line.replace(/^[-*•]\s+/, '').trim();
-          last.details = last.details ? `${last.details}; ${detail}` : detail;
-        }
-        continue;
-      }
-      const cleaned = line.replace(/^[-*•#]+\s*/, '').trim();
-      const parts = cleaned.split(/\s*\|\s*|\s+[—–]\s+/).map((p) => p.trim());
-      education.push({
-        id: `edu-${education.length + 1}`,
-        degree: parts[0] || cleaned,
-        institution: parts[1] || '',
-        period: parts[2] || '',
-      });
-    }
+    const education = parseEducationSection(sections.education);
 
     let location: string | undefined;
     for (const line of sections.header) {

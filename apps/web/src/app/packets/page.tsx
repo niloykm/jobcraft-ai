@@ -1,6 +1,15 @@
 'use client';
 
-import type { ApplicationPacket, ParsedJobPost } from '@jobcraft/shared';
+import {
+  buildResumeFilename,
+  extractCandidateNameFromMarkdown,
+  markdownToPlainText,
+  sanitizeResumeMarkdown,
+  type ApplicationPacket,
+  type CandidateProfile,
+  type GmailConnectionStatus,
+  type ParsedJobPost,
+} from '@jobcraft/shared';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertCircle,
@@ -16,12 +25,15 @@ import {
   FilePlus2,
   FolderGit2,
   Loader2,
+  LogOut,
   Mail,
   MapPin,
+  Paperclip,
   RotateCcw,
   Save,
   Search,
   Send,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -33,13 +45,19 @@ import { SegmentedTabs } from '@/components/motion/SegmentedTabs';
 import {
   createGmailDraft,
   deleteApplication,
+  disconnectGmail,
   downloadTextFile,
   fetchApplications,
-  fetchHealth,
+  fetchGmailAuthUrl,
+  fetchGmailStatus,
   fetchJobs,
+  fetchProfile,
   generateApplication,
+  isGmailAuthError,
   readActivePacketId,
+  readAndClearActivePacketTab,
   saveActivePacketId,
+  saveActivePacketTab,
   updateApplication,
 } from '@/lib/api';
 import {
@@ -48,7 +66,12 @@ import {
   safeHttpHref,
 } from '@/lib/brand';
 import { isEntitlementError, type EntitlementError } from '@/lib/entitlements';
-import { downloadAtsResumePdf } from '@/lib/pdf';
+import {
+  buildAtsResumePdfBytes,
+  downloadAtsResumePdf,
+  downloadPdfBytes,
+  uint8ArrayToBase64,
+} from '@/lib/pdf';
 
 type KitTab = 'resume' | 'pitch' | 'email' | 'checklist';
 type ResumeFormat = 'markdown' | 'text' | 'latex';
@@ -138,6 +161,7 @@ function buildFullPacketBundle(
 export default function ApplicationPacketsPage() {
   const [packets, setPackets] = useState<ApplicationPacket[]>([]);
   const [jobs, setJobs] = useState<ParsedJobPost[]>([]);
+  const [profile, setProfile] = useState<CandidateProfile | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -164,16 +188,58 @@ export default function ApplicationPacketsPage() {
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
-  const [gmailConfigured, setGmailConfigured] = useState(false);
-  const [savingGmailDraft, setSavingGmailDraft] = useState(false);
-  const [gmailDraftLink, setGmailDraftLink] = useState<string | null>(null);
+  const [gmailStatus, setGmailStatus] = useState<GmailConnectionStatus | null>(null);
+  const [connectingGmail, setConnectingGmail] = useState(false);
+  const [disconnectingGmail, setDisconnectingGmail] = useState(false);
+  const [gmailStage, setGmailStage] = useState<'idle' | 'pdf' | 'draft'>('idle');
+  const [gmailNotice, setGmailNotice] = useState<string | null>(null);
+  const [gmailDraftResult, setGmailDraftResult] = useState<{
+    draftId: string;
+    messageId: string;
+    gmailDraftUrl: string;
+    filename: string;
+  } | null>(null);
 
   const activePacket = packets.find((p) => p.id === selectedId) ?? packets[0] ?? null;
 
   useEffect(() => {
     let active = true;
-    Promise.allSettled([fetchApplications(), fetchJobs(), fetchHealth()])
-      .then(([appsRes, jobsRes, healthRes]) => {
+    const savedTab = readAndClearActivePacketTab();
+    if (
+      savedTab === 'resume' ||
+      savedTab === 'pitch' ||
+      savedTab === 'email' ||
+      savedTab === 'checklist'
+    ) {
+      setKitTab(savedTab);
+    }
+
+    if (typeof window !== 'undefined' && window.location.search) {
+      const params = new URLSearchParams(window.location.search);
+      const gmailState = params.get('gmail');
+      const reason = params.get('reason');
+      if (gmailState === 'connected') {
+        setKitTab('email');
+        setGmailNotice(
+          'Gmail connected via OAuth (drafts only). You can now download your PDF resume and create a Gmail draft with it attached in one click.'
+        );
+        window.history.replaceState({}, '', window.location.pathname);
+      } else if (gmailState === 'error') {
+        setKitTab('email');
+        setError(
+          reason || 'Google Gmail authorization could not be completed. Please try again.'
+        );
+        window.history.replaceState({}, '', window.location.pathname);
+      }
+    }
+
+    Promise.allSettled([
+      fetchApplications(),
+      fetchJobs(),
+      fetchProfile(),
+      fetchGmailStatus(),
+    ])
+      .then(([appsRes, jobsRes, profileRes, gmailRes]) => {
         if (!active) return;
         if (appsRes.status === 'fulfilled') {
           setPackets(appsRes.value);
@@ -182,9 +248,8 @@ export default function ApplicationPacketsPage() {
           setSelectedId(match?.id ?? appsRes.value[0]?.id ?? null);
         }
         if (jobsRes.status === 'fulfilled') setJobs(jobsRes.value);
-        if (healthRes.status === 'fulfilled') {
-          setGmailConfigured(Boolean(healthRes.value.gmailConfigured));
-        }
+        if (profileRes.status === 'fulfilled') setProfile(profileRes.value);
+        if (gmailRes.status === 'fulfilled') setGmailStatus(gmailRes.value);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -194,16 +259,21 @@ export default function ApplicationPacketsPage() {
     };
   }, []);
 
+  const sanitizedPacketMarkdown = useMemo(
+    () => (activePacket ? sanitizeResumeMarkdown(activePacket.tailoredMarkdown) : ''),
+    [activePacket]
+  );
+
   useEffect(() => {
     if (!activePacket) return;
-    setDraftMarkdown(activePacket.tailoredMarkdown);
+    setDraftMarkdown(sanitizeResumeMarkdown(activePacket.tailoredMarkdown));
     setDraftCoverLetter(activePacket.coverLetter);
     setDraftShortPitch(activePacket.shortPitch);
     setDraftEmailRecipient(activePacket.applicationEmail || '');
     setDraftEmailSubject(activePacket.emailSubject);
     setDraftEmailBody(activePacket.emailBody);
     setEditingMarkdown(false);
-    setGmailDraftLink(null);
+    setGmailDraftResult(null);
     setConfirmDeleteId(null);
   }, [activePacket]);
 
@@ -225,7 +295,7 @@ export default function ApplicationPacketsPage() {
 
   const hasUnsavedChanges = Boolean(
     activePacket &&
-      (draftMarkdown !== activePacket.tailoredMarkdown ||
+      (draftMarkdown !== sanitizedPacketMarkdown ||
         draftCoverLetter !== activePacket.coverLetter ||
         draftShortPitch !== activePacket.shortPitch ||
         draftEmailRecipient.trim() !== (activePacket.applicationEmail || '') ||
@@ -235,7 +305,7 @@ export default function ApplicationPacketsPage() {
 
   function handleDiscardEdits() {
     if (!activePacket) return;
-    setDraftMarkdown(activePacket.tailoredMarkdown);
+    setDraftMarkdown(sanitizedPacketMarkdown);
     setDraftCoverLetter(activePacket.coverLetter);
     setDraftShortPitch(activePacket.shortPitch);
     setDraftEmailRecipient(activePacket.applicationEmail || '');
@@ -320,21 +390,203 @@ export default function ApplicationPacketsPage() {
     }
   }
 
+  const candidateName = useMemo(
+    () =>
+      extractCandidateNameFromMarkdown(draftMarkdown) ||
+      profile?.fullName ||
+      'Candidate',
+    [draftMarkdown, profile?.fullName]
+  );
+
+  const resumePdfFilename = useMemo(
+    () =>
+      activePacket
+        ? buildResumeFilename(
+            candidateName,
+            activePacket.company,
+            activePacket.jobTitle,
+            'pdf'
+          )
+        : 'Tailored_Resume.pdf',
+    [activePacket, candidateName]
+  );
+
   async function handleDownloadPdf() {
     if (!activePacket) return;
     setExportingPdf(true);
     setError(null);
     try {
-      await downloadAtsResumePdf(
-        `${slugifyCompany(activePacket.company)}-resume.pdf`,
-        draftMarkdown
-      );
+      await downloadAtsResumePdf(resumePdfFilename, draftMarkdown, {
+        title: `${activePacket.jobTitle} — ${activePacket.company} Resume`,
+        author: candidateName,
+        subject: `Tailored ATS Resume for ${activePacket.jobTitle} at ${activePacket.company}`,
+      });
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Unable to export ATS PDF.'
       );
     } finally {
       setExportingPdf(false);
+    }
+  }
+
+  async function handleConnectGmail() {
+    if (activePacket) {
+      saveActivePacketId(activePacket.id);
+    }
+    saveActivePacketTab('email');
+    setConnectingGmail(true);
+    setError(null);
+    setGmailNotice(null);
+    try {
+      const { url } = await fetchGmailAuthUrl('/packets');
+      window.location.assign(url);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to start Google Gmail connection.'
+      );
+      setConnectingGmail(false);
+    }
+  }
+
+  async function handleDisconnectGmail() {
+    setDisconnectingGmail(true);
+    setError(null);
+    setGmailNotice(null);
+    try {
+      await disconnectGmail();
+      setGmailDraftResult(null);
+      const next = await fetchGmailStatus().catch(() => null);
+      if (next) setGmailStatus(next);
+      else
+        setGmailStatus((prev) =>
+          prev ? { ...prev, connected: false } : prev
+        );
+      setGmailNotice('Disconnected Gmail account from this workspace.');
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to disconnect Gmail.'
+      );
+    } finally {
+      setDisconnectingGmail(false);
+    }
+  }
+
+  async function handleOneClickPrepareGmailDraft(options?: {
+    switchToEmailTab?: boolean;
+  }) {
+    if (!activePacket) return;
+    if (options?.switchToEmailTab) {
+      setKitTab('email');
+    }
+
+    if (!draftEmailSubject.trim() || !draftEmailBody.trim()) {
+      setKitTab('email');
+      setError('Email subject and body are required before preparing a draft.');
+      return;
+    }
+
+    const gmailComposeUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
+      draftEmailRecipient.trim()
+    )}&su=${encodeURIComponent(
+      draftEmailSubject
+    )}&body=${encodeURIComponent(draftEmailBody)}`;
+
+    if (!gmailStatus?.connected) {
+      setGmailStage('pdf');
+      setError(null);
+      setGmailNotice(null);
+      try {
+        await downloadAtsResumePdf(resumePdfFilename, draftMarkdown, {
+          title: `${activePacket.jobTitle} — ${activePacket.company} Resume`,
+          author: candidateName,
+          subject: `Tailored ATS Resume for ${activePacket.jobTitle} at ${activePacket.company}`,
+        });
+        window.open(gmailComposeUrl, '_blank', 'noopener,noreferrer');
+        setGmailNotice(
+          gmailStatus?.oauthConfigured
+            ? `Downloaded "${resumePdfFilename}" and opened Gmail compose. Attach the downloaded PDF in Gmail, or click Connect Gmail above to attach PDFs automatically.`
+            : `Downloaded "${resumePdfFilename}" and opened Gmail compose. Attach the downloaded PDF before sending.`
+        );
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : 'Unable to export ATS PDF.'
+        );
+      } finally {
+        setGmailStage('idle');
+      }
+      return;
+    }
+
+    // Open placeholder tab synchronously before async calls so browsers do not block the popup
+    const popup = window.open('about:blank', '_blank');
+    if (popup) {
+      try {
+        popup.document.title = 'Preparing Gmail Draft...';
+        popup.document.body.innerHTML =
+          '<div style="font-family:system-ui,sans-serif;padding:32px;color:#111827"><h2 style="margin:0 0 8px">Preparing your Gmail draft...</h2><p style="margin:0;color:#4B5563;font-size:14px">Downloading your tailored PDF resume and attaching it to a Gmail draft. You will be redirected automatically.</p></div>';
+      } catch {
+        // ignore cross-origin restriction if browser prevents writing
+      }
+    }
+
+    setGmailStage('pdf');
+    setError(null);
+    setEntitlementError(null);
+    setGmailNotice(null);
+    setGmailDraftResult(null);
+
+    try {
+      const pdfBytes = await buildAtsResumePdfBytes(draftMarkdown, {
+        title: `${activePacket.jobTitle} — ${activePacket.company} Resume`,
+        author: candidateName,
+        subject: `Tailored ATS Resume for ${activePacket.jobTitle} at ${activePacket.company}`,
+      });
+      downloadPdfBytes(resumePdfFilename, pdfBytes);
+      const pdfBase64 = uint8ArrayToBase64(pdfBytes);
+
+      setGmailStage('draft');
+      const res = await createGmailDraft({
+        to: draftEmailRecipient.trim() || undefined,
+        subject: draftEmailSubject,
+        body: draftEmailBody,
+        pdfBase64,
+        filename: resumePdfFilename,
+      });
+
+      setGmailDraftResult({
+        ...res,
+        filename: resumePdfFilename,
+      });
+
+      if (popup && !popup.closed) {
+        popup.opener = null;
+        popup.location.href = res.gmailDraftUrl;
+      }
+    } catch (err) {
+      if (popup && !popup.closed) {
+        popup.close();
+      }
+      if (isEntitlementError(err)) {
+        setEntitlementError(err);
+      } else if (isGmailAuthError(err)) {
+        const refreshedStatus = await fetchGmailStatus().catch(() => null);
+        if (refreshedStatus) setGmailStatus(refreshedStatus);
+        else
+          setGmailStatus((prev) =>
+            prev ? { ...prev, connected: false } : prev
+          );
+        setKitTab('email');
+        setError(err.message);
+      } else {
+        setError(
+          err instanceof Error ? err.message : 'Unable to create Gmail draft.'
+        );
+      }
+    } finally {
+      setGmailStage('idle');
     }
   }
 
@@ -380,12 +632,21 @@ export default function ApplicationPacketsPage() {
     ? resumeFormat === 'markdown'
       ? draftMarkdown
       : resumeFormat === 'text'
-        ? activePacket.tailoredPlainText
+        ? markdownToPlainText(draftMarkdown)
         : activePacket.tailoredLatex
     : '';
 
   const activeExt =
     resumeFormat === 'markdown' ? 'md' : resumeFormat === 'text' ? 'txt' : 'tex';
+
+  const activeResumeDownloadFilename = activePacket
+    ? buildResumeFilename(
+        candidateName,
+        activePacket.company,
+        activePacket.jobTitle,
+        activeExt
+      )
+    : `resume.${activeExt}`;
 
   const safeSourceHref = safeHttpHref(
     activePacket?.sourceUrl || activePacket?.applicationLink
@@ -717,6 +978,30 @@ export default function ApplicationPacketsPage() {
 
                     <button
                       type="button"
+                      disabled={gmailStage !== 'idle'}
+                      onClick={() =>
+                        void handleOneClickPrepareGmailDraft({
+                          switchToEmailTab: true,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
+                    >
+                      {gmailStage !== 'idle' ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Paperclip className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {gmailStage === 'pdf'
+                          ? 'Generating PDF...'
+                          : gmailStage === 'draft'
+                            ? 'Creating Draft...'
+                            : 'Prepare Gmail Draft'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() =>
                         downloadTextFile(
                           `${slugifyCompany(activePacket.company)}-packet.md`,
@@ -902,7 +1187,7 @@ export default function ApplicationPacketsPage() {
                             <button
                               type="button"
                               onClick={() => {
-                                setDraftMarkdown(activePacket.tailoredMarkdown);
+                                setDraftMarkdown(sanitizedPacketMarkdown);
                                 setEditingMarkdown(false);
                               }}
                               className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -928,7 +1213,7 @@ export default function ApplicationPacketsPage() {
                             type="button"
                             onClick={() =>
                               downloadTextFile(
-                                `${slugifyCompany(activePacket.company)}-resume.${activeExt}`,
+                                activeResumeDownloadFilename,
                                 activeResumeText
                               )
                             }
@@ -1060,6 +1345,80 @@ export default function ApplicationPacketsPage() {
 
                   {kitTab === 'email' && (
                     <div className="space-y-4">
+                      <div className="flex flex-col gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`h-2 w-2 rounded-full ${
+                                gmailStatus?.connected
+                                  ? 'bg-[var(--success)]'
+                                  : 'bg-[var(--text-muted)]'
+                              }`}
+                            />
+                            <span className="text-xs font-semibold text-[var(--text-primary)]">
+                              {gmailStatus?.connected
+                                ? 'Gmail Connected (Drafts Only)'
+                                : gmailStatus?.oauthConfigured
+                                  ? 'Connect Gmail for 1-Click PDF Draft Attachment'
+                                  : 'Gmail OAuth Not Configured'}
+                            </span>
+                            {gmailStatus?.connected && (
+                              <span className="rounded bg-[var(--success-bg)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--success)]">
+                                gmail.compose
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-[var(--text-secondary)]">
+                            {gmailStatus?.connected
+                              ? 'Creates a Gmail draft with your PDF resume attached and opens it for review — never auto-sends.'
+                              : gmailStatus?.oauthConfigured
+                                ? 'Authorize Gmail once so 1-click draft creation automatically attaches your tailored PDF resume.'
+                                : 'Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI to attach PDFs into Gmail drafts automatically.'}
+                          </p>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-2">
+                          {gmailStatus?.connected ? (
+                            <button
+                              type="button"
+                              disabled={disconnectingGmail}
+                              onClick={() => void handleDisconnectGmail()}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--danger)]/40 hover:text-[var(--danger)] disabled:opacity-60"
+                            >
+                              {disconnectingGmail ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <LogOut className="h-3.5 w-3.5" />
+                              )}
+                              <span>Disconnect</span>
+                            </button>
+                          ) : gmailStatus?.oauthConfigured ? (
+                            <button
+                              type="button"
+                              disabled={connectingGmail}
+                              onClick={() => void handleConnectGmail()}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
+                            >
+                              {connectingGmail ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <ShieldCheck className="h-3.5 w-3.5" />
+                              )}
+                              <span>
+                                {connectingGmail ? 'Redirecting...' : 'Connect Gmail'}
+                              </span>
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      {gmailNotice && (
+                        <div className="flex items-start gap-2 rounded-lg border border-[var(--accent-primary)]/25 bg-[var(--accent-soft)] px-3 py-2.5 text-xs text-[var(--text-primary)]">
+                          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
+                          <span>{gmailNotice}</span>
+                        </div>
+                      )}
+
                       <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <label
@@ -1074,7 +1433,7 @@ export default function ApplicationPacketsPage() {
                             </span>
                           ) : (
                             <span className="rounded bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
-                              Enter recipient email
+                              Optional — leave blank to fill in Gmail
                             </span>
                           )}
                         </div>
@@ -1083,7 +1442,7 @@ export default function ApplicationPacketsPage() {
                           type="email"
                           value={draftEmailRecipient}
                           onChange={(e) => setDraftEmailRecipient(e.target.value)}
-                          placeholder="hr@company.com or careers@company.com"
+                          placeholder="hr@company.com (optional for draft creation)"
                           className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-sm text-[var(--text-primary)]"
                         />
                       </div>
@@ -1120,30 +1479,69 @@ export default function ApplicationPacketsPage() {
                         />
                       </div>
 
-                      <p className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 px-3 py-2 text-xs text-[var(--text-secondary)]">
-                        Gmail web compose opens pre-filled with recipient, subject, and body. Use{' '}
-                        <strong className="text-[var(--text-primary)]">
-                          Download PDF + Open in Gmail
-                        </strong>{' '}
-                        to export your tailored ATS PDF and attach it before sending.
-                      </p>
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 px-3 py-2 text-xs text-[var(--text-secondary)]">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <Paperclip className="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
+                          <span className="font-medium text-[var(--text-primary)]">
+                            PDF Attachment:
+                          </span>
+                          <span className="truncate font-mono text-[11px] text-[var(--text-primary)]">
+                            {resumePdfFilename}
+                          </span>
+                        </div>
+                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                          Text-selectable ATS PDF
+                        </span>
+                      </div>
 
-                      {gmailDraftLink && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--success)]/30 bg-[var(--success-bg)] px-3 py-2 text-xs text-[var(--success)]">
-                          <span>Saved Gmail draft with your tailored ATS PDF attached.</span>
+                      {gmailDraftResult && (
+                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--success)]/30 bg-[var(--success-bg)] px-3.5 py-2.5 text-xs text-[var(--success)]">
+                          <span className="font-medium">
+                            Downloaded{' '}
+                            <span className="font-mono">{gmailDraftResult.filename}</span>{' '}
+                            and created Gmail draft with PDF attached. Review and click Send in Gmail.
+                          </span>
                           <a
-                            href={gmailDraftLink}
+                            href={gmailDraftResult.gmailDraftUrl}
                             target="_blank"
                             rel="noreferrer"
-                            className="inline-flex items-center gap-1 font-semibold underline"
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-[var(--success)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
                           >
-                            <span>Open Gmail Drafts</span>
+                            <span>Open Draft in Gmail</span>
                             <ExternalLink className="h-3 w-3" />
                           </a>
                         </div>
                       )}
 
                       <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={gmailStage !== 'idle'}
+                          onClick={() => void handleOneClickPrepareGmailDraft()}
+                          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold disabled:opacity-60 ${
+                            gmailStatus?.connected || !gmailStatus?.oauthConfigured
+                              ? 'bg-[var(--accent-primary)] text-white hover:bg-[var(--accent-hover)]'
+                              : 'border border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-white'
+                          }`}
+                        >
+                          {gmailStage !== 'idle' ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : gmailStatus?.connected ? (
+                            <Paperclip className="h-3.5 w-3.5" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {gmailStage === 'pdf'
+                              ? 'Generating PDF...'
+                              : gmailStage === 'draft'
+                                ? 'Creating Gmail Draft...'
+                                : gmailStatus?.connected
+                                  ? 'Download Resume + Create Gmail Draft & Open'
+                                  : 'Download PDF + Open in Gmail'}
+                          </span>
+                        </button>
+
                         <a
                           href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
                             draftEmailRecipient.trim()
@@ -1152,91 +1550,12 @@ export default function ApplicationPacketsPage() {
                           )}&body=${encodeURIComponent(draftEmailBody)}`}
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)]"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
                         >
                           <Send className="h-3.5 w-3.5" />
-                          <span>Open in Gmail</span>
+                          <span>Open Gmail Compose</span>
                           <ExternalLink className="h-3 w-3" />
                         </a>
-
-                        <button
-                          type="button"
-                          disabled={exportingPdf}
-                          onClick={async () => {
-                            setExportingPdf(true);
-                            setError(null);
-                            const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
-                              draftEmailRecipient.trim()
-                            )}&su=${encodeURIComponent(
-                              draftEmailSubject
-                            )}&body=${encodeURIComponent(draftEmailBody)}`;
-                            try {
-                              await downloadAtsResumePdf(
-                                `${slugifyCompany(activePacket.company)}-resume.pdf`,
-                                draftMarkdown
-                              );
-                              window.open(gmailUrl, '_blank', 'noopener,noreferrer');
-                            } catch (err) {
-                              setError(
-                                err instanceof Error
-                                  ? err.message
-                                  : 'Unable to export ATS PDF.'
-                              );
-                            } finally {
-                              setExportingPdf(false);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-primary)] bg-[var(--accent-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-white disabled:opacity-60"
-                        >
-                          {exportingPdf ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Download className="h-3.5 w-3.5" />
-                          )}
-                          <span>Download PDF + Open in Gmail</span>
-                        </button>
-
-                        {gmailConfigured && (
-                          <button
-                            type="button"
-                            disabled={savingGmailDraft || !draftEmailRecipient.trim()}
-                            onClick={async () => {
-                              setSavingGmailDraft(true);
-                              setError(null);
-                              setEntitlementError(null);
-                              try {
-                                const res = await createGmailDraft({
-                                  to: draftEmailRecipient.trim(),
-                                  subject: draftEmailSubject,
-                                  body: draftEmailBody,
-                                  resumeMarkdown: draftMarkdown,
-                                  filename: `${slugifyCompany(activePacket.company)}-resume.pdf`,
-                                });
-                                setGmailDraftLink(res.gmailDraftUrl);
-                              } catch (err) {
-                                if (isEntitlementError(err)) {
-                                  setEntitlementError(err);
-                                } else {
-                                  setError(
-                                    err instanceof Error
-                                      ? err.message
-                                      : 'Unable to create Gmail draft.'
-                                  );
-                                }
-                              } finally {
-                                setSavingGmailDraft(false);
-                              }
-                            }}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] disabled:opacity-60"
-                          >
-                            {savingGmailDraft ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Mail className="h-3.5 w-3.5" />
-                            )}
-                            <span>Save Draft to Gmail (with PDF)</span>
-                          </button>
-                        )}
 
                         <button
                           type="button"

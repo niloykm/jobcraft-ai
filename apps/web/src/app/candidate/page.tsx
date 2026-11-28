@@ -1,6 +1,6 @@
 'use client';
 
-import type { CandidateProfile, VerifiedProject } from '@jobcraft/shared';
+import { isPlaceholderCompany, type CandidateProfile, type VerifiedProject } from '@jobcraft/shared';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertCircle,
@@ -695,7 +695,9 @@ export default function CandidateGroundingPage() {
                               <div className="flex items-center gap-2">
                                 <Building2 className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" />
                                 <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                                  {exp.role} — {exp.company}
+                                  {!isPlaceholderCompany(exp.company)
+                                    ? `${exp.role} — ${exp.company}`
+                                    : exp.role}
                                 </h3>
                               </div>
                               {(exp.period || exp.location) && (

@@ -1,12 +1,16 @@
 import { Controller, Get } from '@nestjs/common';
 import { resolveBrandConfig, type HealthResponse } from '@jobcraft/shared';
 import { getApiEntitlementMode } from '../common/entitlements';
+import { GmailService } from '../gmail/gmail.service';
 
 @Controller('health')
 export class HealthController {
+  constructor(private readonly gmailService: GmailService) {}
+
   @Get()
   getHealth(): HealthResponse {
     const brand = resolveBrandConfig(process.env);
+    const gmailStatus = this.gmailService.getStatus();
     return {
       status: 'ok',
       brandName: brand.productName,
@@ -17,11 +21,9 @@ export class HealthController {
       generationModel:
         process.env.GEMINI_GENERATION_MODEL?.trim() || 'gemini-2.5-pro',
       githubTokenConfigured: Boolean(process.env.GITHUB_TOKEN?.trim()),
-      gmailConfigured: Boolean(
-        process.env.GMAIL_CLIENT_ID?.trim() &&
-          process.env.GMAIL_CLIENT_SECRET?.trim() &&
-          process.env.GMAIL_REFRESH_TOKEN?.trim()
-      ),
+      gmailConfigured: gmailStatus.connected,
+      gmailOauthConfigured: gmailStatus.oauthConfigured,
+      gmailConnected: gmailStatus.connected,
       timestamp: new Date().toISOString(),
     };
   }

@@ -1,11 +1,13 @@
 import { resolveBrandConfig, type HealthResponse } from '@jobcraft/shared';
 import { NextResponse } from 'next/server';
 import { getEntitlementMode } from '@/lib/server/entitlements';
+import { getGmailConnectionStatus, getRequestOrigin } from '@/lib/server/gmail';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET(): Promise<NextResponse<HealthResponse>> {
+export async function GET(req: Request): Promise<NextResponse<HealthResponse>> {
   const brand = resolveBrandConfig(process.env);
+  const gmailStatus = getGmailConnectionStatus(getRequestOrigin(req));
   return NextResponse.json({
     status: 'ok',
     brandName: brand.productName,
@@ -16,11 +18,9 @@ export async function GET(): Promise<NextResponse<HealthResponse>> {
     generationModel:
       process.env.GEMINI_GENERATION_MODEL?.trim() || 'gemini-2.5-pro',
     githubTokenConfigured: Boolean(process.env.GITHUB_TOKEN?.trim()),
-    gmailConfigured: Boolean(
-      process.env.GMAIL_CLIENT_ID?.trim() &&
-        process.env.GMAIL_CLIENT_SECRET?.trim() &&
-        process.env.GMAIL_REFRESH_TOKEN?.trim()
-    ),
+    gmailConfigured: gmailStatus.connected,
+    gmailOauthConfigured: gmailStatus.oauthConfigured,
+    gmailConnected: gmailStatus.connected,
     timestamp: new Date().toISOString(),
   });
 }

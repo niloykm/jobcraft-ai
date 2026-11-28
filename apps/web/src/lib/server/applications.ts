@@ -5,6 +5,8 @@ import {
   buildAtsLatex,
   buildAtsMarkdown,
   buildAtsPlainText,
+  isPlaceholderCompany,
+  normalizeInlinePunctuation,
   type ApplicationPacket,
   type AtsMatchBreakdown,
   type CandidateProfile,
@@ -132,6 +134,7 @@ async function generateWithGemini(
     'STRICT GROUNDING RULES:',
     '1. ONLY reference facts, employers, degrees, projects, technologies, and metrics explicitly present in VERIFIED_CANDIDATE_EVIDENCE.',
     '2. NEVER invent employers, titles, dates, metrics, or unverified skills.',
+    '3. Preserve exact education status (e.g., Ongoing, In Progress, Pursuing, Expected, or uncompleted coursework). NEVER fabricate graduation years or claim an ongoing/uncompleted degree is completed.',
     '',
     `TARGET_ROLE: ${job.title} at ${job.company} (${job.location})`,
     `MATCHED_SKILLS: ${ats.matchedSkills.join(', ') || 'None'}`,
@@ -255,7 +258,7 @@ function buildDeterministicKit(
     }`,
     topProjects.length > 0
       ? `Across recent builds including ${projectSummary}, I have focused on clean application architecture, dependable interfaces, and maintainable code.`
-      : profile.experiences[0]
+      : profile.experiences[0] && !isPlaceholderCompany(profile.experiences[0].company)
         ? `Across prior work at ${profile.experiences[0].company}, I focused on reliable engineering delivery and maintainable code.`
         : 'I prioritize clear engineering architecture, reliable implementation, and thorough verification.',
     ats.adjacentSkills.length > 0 || ats.missingRequiredSkills.length > 0
@@ -333,7 +336,7 @@ function buildDeterministicKit(
     {
       prompt: 'Relevant Project Highlight',
       answer: topProjects[0]
-        ? `${topProjects[0].name} — ${topProjects[0].description}${
+        ? `${topProjects[0].name} — ${normalizeInlinePunctuation(topProjects[0].description)}${
             topProjects[0].url ? ` (${topProjects[0].url})` : ''
           }`
         : 'Add or ingest project repositories to surface a direct project reference.',

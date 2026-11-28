@@ -1,6 +1,10 @@
 import {
+  cleanReadmeText,
   extractSkillsFromText,
+  normalizeInlinePunctuation,
   normalizeSkillName,
+  parseEducationSection,
+  parseExperienceSection,
   resolveBrandConfig,
   truncateAtWordBoundary,
   type CandidateProfile,
@@ -80,7 +84,10 @@ function parseGitHubRepoSlug(url: string): { owner: string; repo: string } | nul
   return { owner: match[1], repo: match[2] };
 }
 
-async function fetchRepoReadmeExcerpt(fullName: string): Promise<string | undefined> {
+async function fetchRepoReadmeExcerpt(
+  fullName: string,
+  repoName?: string
+): Promise<string | undefined> {
   try {
     const res = await fetch(`https://api.github.com/repos/${fullName}/readme`, {
       headers: {
@@ -91,16 +98,7 @@ async function fetchRepoReadmeExcerpt(fullName: string): Promise<string | undefi
     });
     if (!res.ok) return undefined;
     const raw = await res.text();
-    const cleaned = raw
-      .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
-      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/```[\s\S]*?```/g, ' ')
-      .replace(/^[#>\s*-]+/gm, '')
-      .replace(/[#*`~_]{1,}/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    return cleaned ? truncateAtWordBoundary(cleaned, 380) : undefined;
+    return cleanReadmeText(raw, repoName);
   } catch {
     return undefined;
   }
@@ -122,13 +120,23 @@ function mapRepoToProject(repo: GitHubRepo, readmeExcerpt?: string): VerifiedPro
     const norm = normalizeSkillName(topic);
     if (norm && norm.length <= 28) techSet.add(norm);
   }
+  const cleanRepoDesc = repo.description
+    ? normalizeInlinePunctuation(repo.description)
+    : '';
   const highlights: string[] = [];
-  if (repo.description) highlights.push(repo.description);
+  if (cleanRepoDesc) highlights.push(cleanRepoDesc);
   if (readmeExcerpt) {
     const sentence = readmeExcerpt
       .split(/(?<=[.!?])\s+/)
       .find((s) => s.trim().length >= 24);
-    if (sentence && sentence !== repo.description) highlights.push(sentence.trim());
+    const cleanSentence = sentence ? normalizeInlinePunctuation(sentence) : '';
+    if (
+      cleanSentence &&
+      cleanSentence.toLowerCase() !== cleanRepoDesc.toLowerCase() &&
+      !(cleanRepoDesc && cleanSentence.toLowerCase().startsWith(cleanRepoDesc.toLowerCase()))
+    ) {
+      highlights.push(cleanSentence);
+    }
   }
 
   return {
@@ -137,7 +145,7 @@ function mapRepoToProject(repo: GitHubRepo, readmeExcerpt?: string): VerifiedPro
     source: 'github',
     url: repo.html_url,
     description:
-      repo.description?.trim() ||
+      cleanRepoDesc ||
       (readmeExcerpt ? truncateAtWordBoundary(readmeExcerpt, 180) : '') ||
       `Public ${repo.language || 'software'} repository on GitHub.`,
     highlights,
@@ -215,7 +223,7 @@ async function fetchGitHubProfileAndRepos(username: string): Promise<{
   const readmes = await Promise.allSettled(
     candidateRepos.slice(0, 6).map(async (repo) => ({
       id: repo.id,
-      excerpt: await fetchRepoReadmeExcerpt(repo.full_name),
+      excerpt: await fetchRepoReadmeExcerpt(repo.full_name, repo.name),
     }))
   );
   const readmeMap = new Map<number, string>();
@@ -265,7 +273,7 @@ async function fetchExplicitRepos(
         continue;
       }
       const repo = (await res.json()) as GitHubRepo;
-      const excerpt = await fetchRepoReadmeExcerpt(repo.full_name);
+      const excerpt = await fetchRepoReadmeExcerpt(repo.full_name, repo.name);
       const proj = mapRepoToProject(repo, excerpt);
       for (const t of proj.technologies) skills.add(t);
       projects.push(proj);
@@ -402,42 +410,13 @@ function parseResumeText(raw: string): ParsedResume {
     sections[current].push(line);
   }
 
-  const experiences: VerifiedExperience[] = [];
-  let curExp: VerifiedExperience | null = null;
-  for (const line of sections.experience) {
-    if (/^[-*•]\s+/.test(line)) {
-      const bullet = line.replace(/^[-*•]\s+/, '').trim();
-      if (!curExp) {
-        curExp = {
-          id: `exp-${experiences.length + 1}`,
-          role: 'Software Developer',
-          company: 'Verified Experience',
-          period: '',
-          bullets: [],
-        };
-        experiences.push(curExp);
-      }
-      if (bullet) curExp.bullets.push(bullet);
-      continue;
-    }
-    const cleaned = line.replace(/^#+\s*/, '').trim();
-    const parts = cleaned.split(/\s+[—–]\s+|\s*\|\s*/).map((p) => p.trim());
-    curExp = {
-      id: `exp-${experiences.length + 1}`,
-      role: parts[0] || cleaned,
-      company: parts[1] || 'Company',
-      period: parts[2] || '',
-      location: parts[3],
-      bullets: [],
-    };
-    experiences.push(curExp);
-  }
+  const experiences = parseExperienceSection(sections.experience);
 
   const projects: VerifiedProject[] = [];
   let curProj: VerifiedProject | null = null;
   for (const line of sections.projects) {
     if (/^[-*•]\s+/.test(line)) {
-      const bullet = line.replace(/^[-*•]\s+/, '').trim();
+      const bullet = normalizeInlinePunctuation(line.replace(/^[-*•]\s+/, '').trim());
       if (!curProj) {
         curProj = {
           id: `res-proj-${projects.length + 1}`,
@@ -466,35 +445,17 @@ function parseResumeText(raw: string): ParsedResume {
     const techLine = parts.slice(1).join(', ');
     curProj = {
       id: `res-proj-${projects.length + 1}`,
-      name,
+      name: normalizeInlinePunctuation(name),
       source: 'resume',
       url: urlMatch?.[0],
-      description: techLine || name,
+      description: normalizeInlinePunctuation(techLine || name),
       highlights: [],
       technologies: extractSkillsFromText(`${name} ${techLine}`),
     };
     projects.push(curProj);
   }
 
-  const education: VerifiedEducation[] = [];
-  for (const line of sections.education) {
-    if (/^[-*•]\s+/.test(line) && education.length > 0) {
-      const last = education[education.length - 1];
-      if (last) {
-        const detail = line.replace(/^[-*•]\s+/, '').trim();
-        last.details = last.details ? `${last.details}; ${detail}` : detail;
-      }
-      continue;
-    }
-    const cleaned = line.replace(/^[-*•#]+\s*/, '').trim();
-    const parts = cleaned.split(/\s*\|\s*|\s+[—–]\s+/).map((p) => p.trim());
-    education.push({
-      id: `edu-${education.length + 1}`,
-      degree: parts[0] || cleaned,
-      institution: parts[1] || '',
-      period: parts[2] || '',
-    });
-  }
+  const education = parseEducationSection(sections.education);
 
   let location: string | undefined;
   for (const line of sections.header) {

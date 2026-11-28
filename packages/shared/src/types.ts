@@ -163,16 +163,40 @@ export interface ApplicationPacket {
 }
 
 export interface CreateGmailDraftRequest {
-  to: string;
+  to?: string;
   subject: string;
   body: string;
-  resumeMarkdown?: string;
+  pdfBase64?: string;
   filename?: string;
+  resumeMarkdown?: string;
 }
 
 export interface CreateGmailDraftResponse {
   draftId: string;
+  messageId: string;
   gmailDraftUrl: string;
+}
+
+export interface GmailOAuthTokens {
+  accessToken: string;
+  refreshToken?: string;
+  expiryDate?: number;
+  scope?: string;
+  connectedAt: string;
+}
+
+export interface GmailConnectionStatus {
+  oauthConfigured: boolean;
+  connected: boolean;
+  scope?: string;
+  connectedAt?: string;
+  redirectUri: string;
+  missingEnvVars?: string[];
+}
+
+export interface GmailAuthUrlResponse {
+  url: string;
+  state: string;
 }
 
 export interface HealthResponse {
@@ -184,5 +208,7 @@ export interface HealthResponse {
   generationModel: string;
   githubTokenConfigured: boolean;
   gmailConfigured: boolean;
+  gmailOauthConfigured?: boolean;
+  gmailConnected?: boolean;
   timestamp: string;
 }

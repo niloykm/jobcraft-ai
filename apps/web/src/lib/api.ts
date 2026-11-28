@@ -6,6 +6,8 @@ import {
   type CreateGmailDraftResponse,
   type EntitlementFeature,
   type GenerateApplicationRequest,
+  type GmailAuthUrlResponse,
+  type GmailConnectionStatus,
   type HealthResponse,
   type IngestProfileRequest,
   type IngestProfileResponse,
@@ -23,9 +25,24 @@ const PROFILE_KEY = `${PREFIX}.profile`;
 const JOBS_KEY = `${PREFIX}.jobs`;
 const APPS_KEY = `${PREFIX}.applications`;
 const ACTIVE_PACKET_KEY = `${PREFIX}.active_packet_id`;
+const ACTIVE_PACKET_TAB_KEY = `${PREFIX}.active_packet_tab`;
 const DELETED_JOBS_KEY = `${PREFIX}.deleted_jobs`;
 const DELETED_APPS_KEY = `${PREFIX}.deleted_applications`;
 const PROFILE_CLEARED_AT_KEY = `${PREFIX}.profile_cleared_at`;
+
+export class GmailAuthError extends Error {
+  readonly code: string;
+
+  constructor(message: string, code: string) {
+    super(message);
+    this.name = 'GmailAuthError';
+    this.code = code;
+  }
+}
+
+export function isGmailAuthError(error: unknown): error is GmailAuthError {
+  return error instanceof GmailAuthError;
+}
 
 export const WORKSPACE_UPDATED_EVENT = `${PREFIX}:workspace-updated`;
 
@@ -161,6 +178,13 @@ async function parseErrorAndThrow(response: Response, fallbackPrefix: string): P
       feature: errBody.feature,
       upgradeUrl: errBody.upgradeUrl,
     });
+  }
+
+  if (
+    response.status === 401 &&
+    (errBody?.code === 'GMAIL_NOT_CONNECTED' || errBody?.code === 'GMAIL_REAUTH_REQUIRED')
+  ) {
+    throw new GmailAuthError(message, errBody.code);
   }
 
   throw new Error(message);
@@ -469,13 +493,35 @@ export async function updateApplication(
   }
 }
 
+export async function fetchGmailStatus(): Promise<GmailConnectionStatus> {
+  return requestJson<GmailConnectionStatus>('/api/gmail/status', {
+    timeoutMs: 8000,
+  });
+}
+
+export async function fetchGmailAuthUrl(
+  returnTo = '/packets'
+): Promise<GmailAuthUrlResponse> {
+  return requestJson<GmailAuthUrlResponse>(
+    `/api/gmail/auth-url?returnTo=${encodeURIComponent(returnTo)}`,
+    { timeoutMs: 8000 }
+  );
+}
+
+export async function disconnectGmail(): Promise<{ disconnected: boolean }> {
+  return requestJson<{ disconnected: boolean }>('/api/gmail/disconnect', {
+    method: 'POST',
+    timeoutMs: 10000,
+  });
+}
+
 export async function createGmailDraft(
   payload: CreateGmailDraftRequest
 ): Promise<CreateGmailDraftResponse> {
-  return requestJson<CreateGmailDraftResponse>('/api/applications/gmail-draft', {
+  return requestJson<CreateGmailDraftResponse>('/api/gmail/draft', {
     method: 'POST',
     body: JSON.stringify(payload),
-    timeoutMs: 25000,
+    timeoutMs: 30000,
   });
 }
 
@@ -508,6 +554,18 @@ export function readActivePacketId(): string | null {
     window.sessionStorage.getItem(ACTIVE_PACKET_KEY) ??
     window.sessionStorage.getItem('jobcraft.active_packet_id')
   );
+}
+
+export function saveActivePacketTab(tab: string): void {
+  if (typeof window === 'undefined') return;
+  window.sessionStorage.setItem(ACTIVE_PACKET_TAB_KEY, tab);
+}
+
+export function readAndClearActivePacketTab(): string | null {
+  if (typeof window === 'undefined') return null;
+  const val = window.sessionStorage.getItem(ACTIVE_PACKET_TAB_KEY);
+  if (val) window.sessionStorage.removeItem(ACTIVE_PACKET_TAB_KEY);
+  return val;
 }
 
 export function downloadTextFile(filename: string, content: string): void {
