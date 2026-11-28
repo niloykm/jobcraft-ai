@@ -9,8 +9,17 @@ export interface BrandConfig {
   supportUrl?: string;
   privacyUrl?: string;
   termsUrl?: string;
+  footerNote?: string;
   accentColor?: string;
+  accentHoverColor?: string;
+  accentSoftColor?: string;
   upgradeUrl?: string;
+}
+
+export interface AccentPalette {
+  primary: string;
+  hover: string;
+  soft: string;
 }
 
 export const DEFAULT_BRAND_CONFIG: BrandConfig = {
@@ -64,6 +73,43 @@ function sanitizeHexColor(raw?: string): string | undefined {
     : undefined;
 }
 
+function expandHexColor(hex: string): [number, number, number] {
+  const raw = hex.replace('#', '');
+  const full =
+    raw.length === 3
+      ? raw
+          .split('')
+          .map((c) => `${c}${c}`)
+          .join('')
+      : raw;
+  const r = Number.parseInt(full.slice(0, 2), 16);
+  const g = Number.parseInt(full.slice(2, 4), 16);
+  const b = Number.parseInt(full.slice(4, 6), 16);
+  return [r, g, b];
+}
+
+function toHex(r: number, g: number, b: number): string {
+  const clamp = (n: number) =>
+    Math.max(0, Math.min(255, Math.round(n)))
+      .toString(16)
+      .padStart(2, '0');
+  return `#${clamp(r)}${clamp(g)}${clamp(b)}`;
+}
+
+/**
+ * Derives a cohesive primary, darkened hover (~14% darker), and subtle soft tint (~92% white mix)
+ * from a single white-label accent hex color.
+ */
+export function deriveAccentPalette(hex: string): AccentPalette {
+  const valid = sanitizeHexColor(hex) ?? '#1D4ED8';
+  const [r, g, b] = expandHexColor(valid);
+  return {
+    primary: toHex(r, g, b),
+    hover: toHex(r * 0.86, g * 0.86, b * 0.86),
+    soft: toHex(r + (255 - r) * 0.92, g + (255 - g) * 0.92, b + (255 - b) * 0.92),
+  };
+}
+
 /**
  * Resolves white-label branding configuration from environment variables with safe defaults.
  * Buying companies can override any value via `.env` / deployment variables without modifying source code.
@@ -85,6 +131,14 @@ export function resolveBrandConfig(
     pickEnvValue(env, ['NEXT_PUBLIC_BRAND_LOGO_TEXT', 'BRAND_LOGO_TEXT']) ??
     DEFAULT_BRAND_CONFIG.logoMonogram
   ).slice(0, 4);
+
+  const accentColor = sanitizeHexColor(
+    pickEnvValue(env, ['NEXT_PUBLIC_BRAND_ACCENT', 'BRAND_ACCENT'])
+  );
+  const explicitHover = sanitizeHexColor(
+    pickEnvValue(env, ['NEXT_PUBLIC_BRAND_ACCENT_HOVER', 'BRAND_ACCENT_HOVER'])
+  );
+  const derivedPalette = accentColor ? deriveAccentPalette(accentColor) : undefined;
 
   return {
     productName,
@@ -112,9 +166,13 @@ export function resolveBrandConfig(
     termsUrl: sanitizeHttpUrl(
       pickEnvValue(env, ['NEXT_PUBLIC_TERMS_URL', 'TERMS_URL'])
     ),
-    accentColor: sanitizeHexColor(
-      pickEnvValue(env, ['NEXT_PUBLIC_BRAND_ACCENT', 'BRAND_ACCENT'])
-    ),
+    footerNote: pickEnvValue(env, [
+      'NEXT_PUBLIC_BRAND_FOOTER_NOTE',
+      'BRAND_FOOTER_NOTE',
+    ]),
+    accentColor: derivedPalette?.primary ?? accentColor,
+    accentHoverColor: explicitHover ?? derivedPalette?.hover,
+    accentSoftColor: derivedPalette?.soft,
     upgradeUrl: sanitizeHttpUrl(
       pickEnvValue(env, [
         'NEXT_PUBLIC_BILLING_UPGRADE_URL',
@@ -177,11 +235,29 @@ function isBlockedHostnameOrIp(hostname: string): boolean {
 }
 
 /**
+ * Prepends https:// when a user pastes a domain/path without an explicit URL scheme.
+ */
+export function normalizeExternalUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return trimmed;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return trimmed;
+  const withoutLeadingSlashes = trimmed.replace(/^\/+/, '');
+  const hostCandidate = withoutLeadingSlashes.split(/[/?#]/)[0] || '';
+  if (
+    hostCandidate.includes('.') ||
+    hostCandidate.toLowerCase() === 'localhost'
+  ) {
+    return `https://${withoutLeadingSlashes}`;
+  }
+  return trimmed;
+}
+
+/**
  * Validates that an external URL is public http/https and not targeting loopback,
  * link-local metadata, or RFC1918 private network addresses.
  */
 export function isSafeExternalUrl(rawUrl: string): SafeUrlCheckResult {
-  const trimmed = rawUrl.trim();
+  const trimmed = normalizeExternalUrl(rawUrl);
   if (!trimmed) {
     return { safe: false, reason: 'URL is empty.' };
   }

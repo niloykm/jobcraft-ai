@@ -226,6 +226,91 @@ const SKILL_DICTIONARY: SkillDefinition[] = [
     patterns: [/\bgemini\b/i, /\bopenai\b/i, /\bllm\b/i, /\bgenerative ai\b/i],
     adjacent: ['TypeScript', 'Node.js', 'REST API'],
   },
+  {
+    canonical: 'Vue',
+    patterns: [/\bvue(?:\.?js)?\b/i, /\bnuxt(?:\.?js)?\b/i],
+    adjacent: ['React', 'TypeScript', 'JavaScript'],
+  },
+  {
+    canonical: 'Angular',
+    patterns: [/\bangular\b/i],
+    adjacent: ['TypeScript', 'React', 'JavaScript'],
+  },
+  {
+    canonical: 'Svelte',
+    patterns: [/\bsvelte(?:kit)?\b/i],
+    adjacent: ['React', 'TypeScript', 'Next.js'],
+  },
+  {
+    canonical: 'Azure',
+    patterns: [/\bazure\b/i],
+    adjacent: ['AWS', 'GCP', 'Docker'],
+  },
+  {
+    canonical: 'Terraform',
+    patterns: [/\bterraform\b/i, /\biac\b/i],
+    adjacent: ['AWS', 'GCP', 'Kubernetes', 'Docker'],
+  },
+  {
+    canonical: 'C#',
+    patterns: [/\bc#\b/i, /\bcsharp\b/i],
+    adjacent: ['.NET', 'Java', 'TypeScript'],
+  },
+  {
+    canonical: '.NET',
+    patterns: [/(?:^|\s)\.net(?:\s*core)?\b/i, /\basp\.net\b/i],
+    adjacent: ['C#', 'SQL', 'Azure'],
+  },
+  {
+    canonical: 'Rust',
+    patterns: [/\brust\b/i],
+    adjacent: ['Go', 'Docker'],
+  },
+  {
+    canonical: 'Ruby',
+    patterns: [/\bruby\b/i, /\brails\b/i, /\bruby on rails\b/i],
+    adjacent: ['Python', 'PostgreSQL', 'REST API'],
+  },
+  {
+    canonical: 'PHP',
+    patterns: [/\bphp\b/i, /\blaravel\b/i],
+    adjacent: ['MySQL', 'REST API', 'JavaScript'],
+  },
+  {
+    canonical: 'Kafka',
+    patterns: [/\bkafka\b/i],
+    adjacent: ['Redis', 'Node.js', 'Docker'],
+  },
+  {
+    canonical: 'Elasticsearch',
+    patterns: [/\belasticsearch\b/i, /\bopensearch\b/i],
+    adjacent: ['PostgreSQL', 'Redis', 'Docker'],
+  },
+  {
+    canonical: 'PyTorch',
+    patterns: [/\bpytorch\b/i],
+    adjacent: ['Python', 'TensorFlow', 'Gemini / LLM APIs'],
+  },
+  {
+    canonical: 'TensorFlow',
+    patterns: [/\btensorflow\b/i],
+    adjacent: ['Python', 'PyTorch'],
+  },
+  {
+    canonical: 'Figma',
+    patterns: [/\bfigma\b/i],
+    adjacent: ['CSS', 'Tailwind CSS', 'React'],
+  },
+  {
+    canonical: 'Snowflake',
+    patterns: [/\bsnowflake\b/i],
+    adjacent: ['SQL', 'PostgreSQL', 'dbt'],
+  },
+  {
+    canonical: 'dbt',
+    patterns: [/\bdbt\b/i],
+    adjacent: ['SQL', 'Snowflake', 'PostgreSQL'],
+  },
 ];
 
 const CANONICAL_LOOKUP = new Map<string, SkillDefinition>(
@@ -730,4 +815,69 @@ export function extractBestApplicationEmail(rawText: string): string | undefined
 
   filtered.sort((a, b) => scoreEmail(b) - scoreEmail(a));
   return filtered[0];
+}
+
+/**
+ * Truncates text cleanly on a word boundary so UI summaries never cut mid-word.
+ */
+export function truncateAtWordBoundary(text: string, maxLength: number): string {
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (!cleaned || maxLength <= 3) return cleaned.slice(0, Math.max(0, maxLength));
+  if (cleaned.length <= maxLength) return cleaned;
+
+  const sliced = cleaned.slice(0, maxLength - 3);
+  const lastSpace = sliced.lastIndexOf(' ');
+  const boundary =
+    lastSpace > Math.floor(maxLength * 0.45) ? sliced.slice(0, lastSpace) : sliced;
+  return `${boundary.replace(/[\s,;:-]+$/, '')}...`;
+}
+
+/**
+ * Converts a tailored single-column Markdown resume into clean ATS plain text
+ * so manual edits in the Markdown editor stay synchronized across exports.
+ */
+export function markdownToPlainText(markdown: string): string {
+  const cleanInline = (raw: string) =>
+    raw
+      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1 ($2)')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/__([^_]+)__/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\*([^*]+)\*/g, '$1')
+      .trim();
+
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      out.push('');
+      continue;
+    }
+    if (line.startsWith('# ')) {
+      out.push(cleanInline(line.slice(2)).toUpperCase());
+      continue;
+    }
+    if (line.startsWith('## ')) {
+      out.push(cleanInline(line.slice(3)).toUpperCase());
+      continue;
+    }
+    if (line.startsWith('### ')) {
+      out.push(cleanInline(line.slice(4)));
+      continue;
+    }
+    if (/^[-*]\s+/.test(line)) {
+      out.push(`* ${cleanInline(line.replace(/^[-*]\s+/, ''))}`);
+      continue;
+    }
+    out.push(cleanInline(line));
+  }
+
+  return (
+    out
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim() + '\n'
+  );
 }

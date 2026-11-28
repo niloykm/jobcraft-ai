@@ -4,21 +4,24 @@ import type { ApplicationPacket, ParsedJobPost } from '@jobcraft/shared';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertCircle,
+  ArrowRight,
   Briefcase,
+  Building2,
   Check,
   Copy,
   Download,
   Edit3,
   ExternalLink,
   FileArchive,
+  FilePlus2,
   FolderGit2,
   Loader2,
   Mail,
+  MapPin,
   RotateCcw,
   Save,
   Search,
   Send,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -26,7 +29,6 @@ import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { EntitlementNotice } from '@/components/EntitlementNotice';
 import { Accordion } from '@/components/motion/Accordion';
-import { Reveal } from '@/components/motion/Reveal';
 import { SegmentedTabs } from '@/components/motion/SegmentedTabs';
 import {
   createGmailDraft,
@@ -40,7 +42,11 @@ import {
   saveActivePacketId,
   updateApplication,
 } from '@/lib/api';
-import { formatShortTimestamp, safeHttpHref } from '@/lib/brand';
+import {
+  formatShortTimestamp,
+  formatWorkModeLabel,
+  safeHttpHref,
+} from '@/lib/brand';
 import { isEntitlementError, type EntitlementError } from '@/lib/entitlements';
 import { downloadAtsResumePdf } from '@/lib/pdf';
 
@@ -71,9 +77,9 @@ function buildFullPacketBundle(
     `# Application Packet: ${packet.jobTitle} — ${packet.company}`,
     '',
     `- **Location:** ${packet.location}`,
-    `- **Work Mode:** ${packet.workMode}`,
+    `- **Work Mode:** ${formatWorkModeLabel(packet.workMode)}`,
     `- **Updated:** ${packet.updatedAt}`,
-    `- **Fit Score:** ${packet.ats.fitScore}%`,
+    `- **Role Fit Score:** ${packet.ats.fitScore}%`,
     `- **ATS Readiness:** ${packet.ats.atsReadinessScore}%`,
     packet.sourceUrl ? `- **Source URL:** ${packet.sourceUrl}` : '',
     '',
@@ -123,10 +129,13 @@ function buildFullPacketBundle(
     }
   }
 
-  return lines.filter((line, idx, arr) => line !== '' || arr[idx - 1] !== '').join('\n') + '\n';
+  return (
+    lines.filter((line, idx, arr) => line !== '' || arr[idx - 1] !== '').join('\n') +
+    '\n'
+  );
 }
 
-export default function ApplicationStudioPage() {
+export default function ApplicationPacketsPage() {
   const [packets, setPackets] = useState<ApplicationPacket[]>([]);
   const [jobs, setJobs] = useState<ParsedJobPost[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -256,12 +265,12 @@ export default function ApplicationStudioPage() {
       );
       setEditingMarkdown(false);
       setSaveNotice('Saved packet edits.');
-      setTimeout(() => setSaveNotice(null), 2200);
+      setTimeout(() => setSaveNotice(null), 2400);
     } catch (err) {
       if (isEntitlementError(err)) {
         setEntitlementError(err);
       } else {
-        setError(err instanceof Error ? err.message : 'Unable to save edits');
+        setError(err instanceof Error ? err.message : 'Unable to save edits.');
       }
     } finally {
       setSaving(false);
@@ -283,7 +292,7 @@ export default function ApplicationStudioPage() {
       });
       setConfirmDeleteId(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to delete packet');
+      setError(err instanceof Error ? err.message : 'Unable to delete packet.');
     }
   }
 
@@ -303,11 +312,29 @@ export default function ApplicationStudioPage() {
         setError(
           err instanceof Error
             ? err.message
-            : 'Load your Candidate Grounding profile before generating a packet.'
+            : 'Load your Candidate profile before generating a packet.'
         );
       }
     } finally {
       setGeneratingJobId(null);
+    }
+  }
+
+  async function handleDownloadPdf() {
+    if (!activePacket) return;
+    setExportingPdf(true);
+    setError(null);
+    try {
+      await downloadAtsResumePdf(
+        `${slugifyCompany(activePacket.company)}-resume.pdf`,
+        draftMarkdown
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to export ATS PDF.'
+      );
+    } finally {
+      setExportingPdf(false);
     }
   }
 
@@ -344,7 +371,7 @@ export default function ApplicationStudioPage() {
       setTimeout(() => setCopiedKey(null), 1800);
     } catch {
       setError(
-        'Clipboard access was blocked by the browser. Select the text manually or use the download export button.'
+        'Clipboard access was blocked by the browser. Select the text manually or use the download button.'
       );
     }
   }
@@ -366,24 +393,25 @@ export default function ApplicationStudioPage() {
 
   return (
     <div className="space-y-6">
-      <section className="flex flex-col gap-3 border-b border-[var(--border-subtle)] pb-6 sm:flex-row sm:items-end sm:justify-between">
-        <div className="max-w-2xl space-y-2">
+      <section className="flex flex-col gap-4 border-b border-[var(--border-subtle)] pb-5 sm:flex-row sm:items-end sm:justify-between">
+        <div className="max-w-2xl space-y-1.5">
           <p className="font-mono text-xs font-medium uppercase tracking-wider text-[var(--accent-primary)]">
-            Step 3 — Application Ready Kit
+            Step 3 · ATS Alignment &amp; Application Packet
           </p>
           <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)] sm:text-3xl">
-            Tailored Resume, Cover Letter &amp; Outreach Studio
+            ATS Alignment &amp; Application Packets
           </h1>
           <p className="text-sm text-[var(--text-secondary)]">
-            Edit, copy, or export single-column ATS resumes alongside tailored portal cover letters, recruiter DM pitches, email drafts, and prompt checklists.
+            Audit keyword alignment, refine your single-column ATS resume, and copy or export your tailored cover letter, outreach pitch, email draft, and prompt responses.
           </p>
         </div>
 
         <Link
           href="/"
-          className="inline-flex shrink-0 items-center justify-center self-start rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
+          className="inline-flex shrink-0 items-center justify-center gap-1.5 self-start rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
         >
-          New Job Intake
+          <span>New Job Intake</span>
+          <ArrowRight className="h-3.5 w-3.5" />
         </Link>
       </section>
 
@@ -435,11 +463,11 @@ export default function ApplicationStudioPage() {
               No Application Packets Generated Yet
             </h2>
             <p className="text-sm text-[var(--text-secondary)]">
-              Ensure your candidate evidence is ingested on Candidate Grounding, parse a job post on Job Intake, and generate an application-ready packet.
+              Add your candidate profile on Candidate Grounding, parse a job post on Job Intake, and generate an application-ready packet.
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-2">
               <Link
-                href="/profile"
+                href="/candidate"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
               >
                 <FolderGit2 className="h-3.5 w-3.5" />
@@ -469,8 +497,10 @@ export default function ApplicationStudioPage() {
                     onClick={() => void handleQuickGenerate(job)}
                     className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent-primary)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
                   >
-                    {generatingJobId === job.id && (
+                    {generatingJobId === job.id ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <FilePlus2 className="h-3.5 w-3.5" />
                     )}
                     <span>
                       Generate for {job.title} ({job.company})
@@ -483,8 +513,8 @@ export default function ApplicationStudioPage() {
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <aside className="space-y-3 lg:col-span-4">
-            <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+          <aside className="space-y-4 lg:col-span-4">
+            <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-xs">
               <div className="flex items-center justify-between gap-2">
                 <p className="tabular-nums text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                   Saved Packets ({packets.length})
@@ -532,10 +562,10 @@ export default function ApplicationStudioPage() {
                     return (
                       <div
                         key={pkt.id}
-                        className={`rounded-lg border p-3 ${
+                        className={`rounded-lg border p-3 transition-colors ${
                           selected
                             ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]'
-                            : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
@@ -563,7 +593,7 @@ export default function ApplicationStudioPage() {
                               type="button"
                               onClick={() => setConfirmDeleteId(pkt.id)}
                               aria-label={`Delete packet for ${pkt.jobTitle}`}
-                              className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--danger)]"
+                              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--danger-bg)] hover:text-[var(--danger)]"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -601,26 +631,31 @@ export default function ApplicationStudioPage() {
             </div>
 
             {jobsWithoutPacket.length > 0 && (
-              <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+              <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
                 <p className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  Generate from Recent Intakes
+                  Ready to Generate
                 </p>
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   {jobsWithoutPacket.slice(0, 3).map((job) => (
                     <button
                       key={job.id}
                       type="button"
                       disabled={generatingJobId === job.id}
                       onClick={() => void handleQuickGenerate(job)}
-                      className="flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-left text-xs hover:border-[var(--accent-primary)] disabled:opacity-60"
+                      className="flex w-full items-center justify-between gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-left hover:border-[var(--accent-primary)] disabled:opacity-60"
                     >
-                      <span className="min-w-0 truncate font-medium text-[var(--text-primary)]">
-                        {job.title} · {job.company}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-xs font-semibold text-[var(--text-primary)]">
+                          {job.title}
+                        </span>
+                        <span className="block truncate text-[11px] text-[var(--text-muted)]">
+                          {job.company}
+                        </span>
                       </span>
                       {generatingJobId === job.id ? (
                         <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-primary)]" />
                       ) : (
-                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
+                        <FilePlus2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
                       )}
                     </button>
                   ))}
@@ -629,17 +664,31 @@ export default function ApplicationStudioPage() {
             )}
           </aside>
 
-          <div className="min-w-0 space-y-5 lg:col-span-8">
-            <Reveal>
-              <div className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
-                <div className="flex flex-col gap-3 border-b border-[var(--border-subtle)] pb-3 sm:flex-row sm:items-start sm:justify-between">
-                  <div className="min-w-0 space-y-1">
-                    <h2 className="text-lg font-bold text-[var(--text-primary)]">
-                      {activePacket.jobTitle} — {activePacket.company}
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={activePacket.id}
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              className="min-w-0 space-y-5 lg:col-span-8"
+            >
+              <div className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-xs">
+                <div className="flex flex-col gap-3 border-b border-[var(--border-subtle)] pb-4 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <h2 className="text-xl font-bold tracking-tight text-[var(--text-primary)]">
+                      {activePacket.jobTitle}
                     </h2>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">
-                      <span>{activePacket.location}</span>
-                      <span>
+                    <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-[var(--text-secondary)]">
+                      <span className="inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]">
+                        <Building2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                        {activePacket.company}
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <MapPin className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                        {activePacket.location}
+                      </span>
+                      <span className="text-[var(--text-muted)]">
                         Updated{' '}
                         <span className="tabular-nums font-mono">
                           {formatShortTimestamp(activePacket.updatedAt)}
@@ -662,8 +711,8 @@ export default function ApplicationStudioPage() {
                   <div className="flex shrink-0 flex-wrap items-center gap-2">
                     <span className="rounded-md bg-[var(--bg-subtle)] px-2.5 py-1 font-mono text-xs text-[var(--text-secondary)]">
                       {activePacket.generationMode === 'gemini'
-                        ? `AI (${activePacket.modelUsed || 'Pro'})`
-                        : 'Deterministic Grounded'}
+                        ? `AI Tailored (${activePacket.modelUsed || 'Pro'})`
+                        : 'Grounded Standard'}
                     </span>
 
                     <button
@@ -681,7 +730,7 @@ export default function ApplicationStudioPage() {
                           })
                         )
                       }
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
                     >
                       <FileArchive className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
                       <span>Export Full Packet (.md)</span>
@@ -718,18 +767,18 @@ export default function ApplicationStudioPage() {
                 )}
 
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  <MetricBox label="Fit Score" value={`${activePacket.ats.fitScore}%`} />
+                  <MetricBox label="Role Fit" value={`${activePacket.ats.fitScore}%`} />
                   <MetricBox
                     label="ATS Readiness"
                     value={`${activePacket.ats.atsReadinessScore}%`}
                     accent
                   />
                   <MetricBox
-                    label="Matched"
+                    label="Matched Skills"
                     value={String(activePacket.ats.matchedSkills.length)}
                   />
                   <MetricBox
-                    label="Missing Req"
+                    label="Required Gaps"
                     value={String(activePacket.ats.missingRequiredSkills.length)}
                   />
                 </div>
@@ -765,7 +814,7 @@ export default function ApplicationStudioPage() {
                     {activePacket.ats.missingNiceToHaveSkills.length > 0 && (
                       <div className="border-t border-[var(--border-subtle)] pt-2">
                         <p className="tabular-nums mb-1 text-xs font-medium text-[var(--text-muted)]">
-                          Missing Nice-to-Have (
+                          Optional Skill Gaps (
                           {activePacket.ats.missingNiceToHaveSkills.length}):{' '}
                           <span className="font-mono">
                             {activePacket.ats.missingNiceToHaveSkills.join(', ')}
@@ -776,491 +825,509 @@ export default function ApplicationStudioPage() {
                   </div>
                 </Accordion>
               </div>
-            </Reveal>
 
-            <SegmentedTabs
-              layoutId="packet-output-tabs"
-              ariaLabel="Application packet tabs"
-              value={kitTab}
-              onChange={setKitTab}
-              options={[
-                { value: 'resume', label: 'ATS Resume' },
-                { value: 'pitch', label: 'Cover Letter & DM' },
-                { value: 'email', label: 'Email Draft' },
-                {
-                  value: 'checklist',
-                  label: 'Prompt Checklist',
-                  count: activePacket.promptChecklist.length,
-                },
-              ]}
-            />
+              <SegmentedTabs
+                layoutId="packet-output-tabs"
+                ariaLabel="Application packet sections"
+                value={kitTab}
+                onChange={setKitTab}
+                options={[
+                  { value: 'resume', label: 'ATS Resume' },
+                  { value: 'pitch', label: 'Cover Letter & DM' },
+                  { value: 'email', label: 'Email Draft' },
+                  {
+                    value: 'checklist',
+                    label: 'Prompt Checklist',
+                    count: activePacket.promptChecklist.length,
+                  },
+                ]}
+              />
 
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={kitTab}
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5"
-              >
-                {kitTab === 'resume' && (
-                  <div className="space-y-4">
-                    <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-                      <SegmentedTabs
-                        layoutId="packet-resume-format-tabs"
-                        ariaLabel="Resume export format"
-                        value={resumeFormat}
-                        onChange={(fmt) => {
-                          setResumeFormat(fmt);
-                          if (fmt !== 'markdown') setEditingMarkdown(false);
-                        }}
-                        options={[
-                          { value: 'markdown', label: 'Markdown' },
-                          { value: 'text', label: 'Plain Text' },
-                          { value: 'latex', label: 'LaTeX' },
-                        ]}
-                      />
+              <AnimatePresence mode="wait">
+                <motion.div
+                  key={kitTab}
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-xs"
+                >
+                  {kitTab === 'resume' && (
+                    <div className="space-y-4">
+                      <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+                        <SegmentedTabs
+                          layoutId="packet-resume-format-tabs"
+                          ariaLabel="Resume export format"
+                          value={resumeFormat}
+                          onChange={(fmt) => {
+                            setResumeFormat(fmt);
+                            if (fmt !== 'markdown') setEditingMarkdown(false);
+                          }}
+                          options={[
+                            { value: 'markdown', label: 'Markdown' },
+                            { value: 'text', label: 'Plain Text' },
+                            { value: 'latex', label: 'LaTeX' },
+                          ]}
+                        />
 
-                      <div className="flex shrink-0 flex-wrap items-center gap-2">
-                        {resumeFormat === 'markdown' && (
+                        <div className="flex shrink-0 flex-wrap items-center gap-2">
+                          {resumeFormat === 'markdown' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (editingMarkdown) {
+                                  void handleSaveEdits();
+                                } else {
+                                  setEditingMarkdown(true);
+                                }
+                              }}
+                              disabled={saving}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
+                            >
+                              {editingMarkdown ? (
+                                <>
+                                  <Save className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                                  <span>{saving ? 'Saving...' : 'Save Markdown'}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Edit3 className="h-3.5 w-3.5" />
+                                  <span>Edit</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+
+                          {editingMarkdown && resumeFormat === 'markdown' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDraftMarkdown(activePacket.tailoredMarkdown);
+                                setEditingMarkdown(false);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            >
+                              Cancel
+                            </button>
+                          )}
+
                           <button
                             type="button"
-                            onClick={() => {
-                              if (editingMarkdown) {
-                                void handleSaveEdits();
-                              } else {
-                                setEditingMarkdown(true);
-                              }
-                            }}
-                            disabled={saving}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)]"
+                            onClick={() => void copyValue('resume', activeResumeText)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
                           >
-                            {editingMarkdown ? (
-                              <>
-                                <Save className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-                                <span>{saving ? 'Saving...' : 'Save Markdown'}</span>
-                              </>
+                            {copiedKey === 'resume' ? (
+                              <Check className="h-3.5 w-3.5 text-[var(--success)]" />
                             ) : (
-                              <>
-                                <Edit3 className="h-3.5 w-3.5" />
-                                <span>Edit</span>
-                              </>
+                              <Copy className="h-3.5 w-3.5" />
                             )}
+                            <span>{copiedKey === 'resume' ? 'Copied' : 'Copy'}</span>
                           </button>
-                        )}
 
-                        <button
-                          type="button"
-                          onClick={() => void copyValue('resume', activeResumeText)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)]"
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadTextFile(
+                                `${slugifyCompany(activePacket.company)}-resume.${activeExt}`,
+                                activeResumeText
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            <span>.{activeExt}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={exportingPdf}
+                            onClick={() => void handleDownloadPdf()}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
+                          >
+                            {exportingPdf ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Download className="h-3.5 w-3.5" />
+                            )}
+                            <span>{exportingPdf ? 'Exporting...' : 'Download .pdf'}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <AnimatePresence mode="wait">
+                        <motion.div
+                          key={resumeFormat}
+                          initial={{ opacity: 0, y: 6 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -4 }}
+                          transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
                         >
-                          {copiedKey === 'resume' ? (
-                            <Check className="h-3.5 w-3.5 text-[var(--success)]" />
+                          {editingMarkdown && resumeFormat === 'markdown' ? (
+                            <textarea
+                              rows={18}
+                              value={draftMarkdown}
+                              onChange={(e) => setDraftMarkdown(e.target.value)}
+                              aria-label="Edit tailored Markdown resume"
+                              className="w-full rounded-lg border border-[var(--accent-primary)] bg-[var(--bg-canvas)] p-4 font-mono text-xs leading-relaxed text-[var(--text-primary)]"
+                            />
                           ) : (
-                            <Copy className="h-3.5 w-3.5" />
+                            <pre className="max-h-[520px] overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-[var(--text-primary)]">
+                              {activeResumeText}
+                            </pre>
                           )}
-                          <span>{copiedKey === 'resume' ? 'Copied' : 'Copy'}</span>
-                        </button>
+                        </motion.div>
+                      </AnimatePresence>
+                    </div>
+                  )}
 
-                        <button
-                          type="button"
-                          onClick={() =>
-                            downloadTextFile(
-                              `${slugifyCompany(activePacket.company)}-resume.${activeExt}`,
-                              activeResumeText
-                            )
-                          }
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)]"
+                  {kitTab === 'pitch' && (
+                    <div className="space-y-5">
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label
+                            htmlFor="cover-letter-editor"
+                            className="text-sm font-semibold text-[var(--text-primary)]"
+                          >
+                            Portal Cover Letter
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => void copyValue('cover', draftCoverLetter)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1 text-xs font-medium hover:border-[var(--accent-primary)]"
+                          >
+                            {copiedKey === 'cover' ? (
+                              <Check className="h-3.5 w-3.5 text-[var(--success)]" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                            <span>
+                              {copiedKey === 'cover' ? 'Copied' : 'Copy Cover Letter'}
+                            </span>
+                          </button>
+                        </div>
+                        <textarea
+                          id="cover-letter-editor"
+                          rows={9}
+                          value={draftCoverLetter}
+                          onChange={(e) => setDraftCoverLetter(e.target.value)}
+                          className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-sm leading-relaxed text-[var(--text-primary)]"
+                        />
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label
+                            htmlFor="short-pitch-editor"
+                            className="text-sm font-semibold text-[var(--text-primary)]"
+                          >
+                            Recruiter / LinkedIn / DM Pitch
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => void copyValue('pitch', draftShortPitch)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1 text-xs font-medium hover:border-[var(--accent-primary)]"
+                          >
+                            {copiedKey === 'pitch' ? (
+                              <Check className="h-3.5 w-3.5 text-[var(--success)]" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                            <span>
+                              {copiedKey === 'pitch' ? 'Copied' : 'Copy DM Pitch'}
+                            </span>
+                          </button>
+                        </div>
+                        <textarea
+                          id="short-pitch-editor"
+                          rows={4}
+                          value={draftShortPitch}
+                          onChange={(e) => setDraftShortPitch(e.target.value)}
+                          className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-sm leading-relaxed text-[var(--text-primary)]"
+                        />
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void handleSaveEdits()}
+                        className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        <span>{saving ? 'Saving...' : 'Save Letter & Pitch'}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {kitTab === 'email' && (
+                    <div className="space-y-4">
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label
+                            htmlFor="email-recipient"
+                            className="block text-xs font-semibold text-[var(--text-primary)]"
+                          >
+                            To (HR / Application Email)
+                          </label>
+                          {activePacket.applicationEmail ? (
+                            <span className="rounded bg-[var(--success-bg)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--success)]">
+                              Extracted from job post
+                            </span>
+                          ) : (
+                            <span className="rounded bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
+                              Enter recipient email
+                            </span>
+                          )}
+                        </div>
+                        <input
+                          id="email-recipient"
+                          type="email"
+                          value={draftEmailRecipient}
+                          onChange={(e) => setDraftEmailRecipient(e.target.value)}
+                          placeholder="hr@company.com or careers@company.com"
+                          className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-sm text-[var(--text-primary)]"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="email-subject"
+                          className="block text-xs font-semibold text-[var(--text-primary)]"
                         >
-                          <Download className="h-3.5 w-3.5" />
-                          <span>.{activeExt}</span>
-                        </button>
+                          Email Subject
+                        </label>
+                        <input
+                          id="email-subject"
+                          type="text"
+                          value={draftEmailSubject}
+                          onChange={(e) => setDraftEmailSubject(e.target.value)}
+                          className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)]"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="email-body"
+                          className="block text-xs font-semibold text-[var(--text-primary)]"
+                        >
+                          Email Body
+                        </label>
+                        <textarea
+                          id="email-body"
+                          rows={10}
+                          value={draftEmailBody}
+                          onChange={(e) => setDraftEmailBody(e.target.value)}
+                          className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-sm leading-relaxed text-[var(--text-primary)]"
+                        />
+                      </div>
+
+                      <p className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 px-3 py-2 text-xs text-[var(--text-secondary)]">
+                        Gmail web compose opens pre-filled with recipient, subject, and body. Use{' '}
+                        <strong className="text-[var(--text-primary)]">
+                          Download PDF + Open in Gmail
+                        </strong>{' '}
+                        to export your tailored ATS PDF and attach it before sending.
+                      </p>
+
+                      {gmailDraftLink && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--success)]/30 bg-[var(--success-bg)] px-3 py-2 text-xs text-[var(--success)]">
+                          <span>Saved Gmail draft with your tailored ATS PDF attached.</span>
+                          <a
+                            href={gmailDraftLink}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 font-semibold underline"
+                          >
+                            <span>Open Gmail Drafts</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <a
+                          href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
+                            draftEmailRecipient.trim()
+                          )}&su=${encodeURIComponent(
+                            draftEmailSubject
+                          )}&body=${encodeURIComponent(draftEmailBody)}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)]"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          <span>Open in Gmail</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
 
                         <button
                           type="button"
                           disabled={exportingPdf}
                           onClick={async () => {
                             setExportingPdf(true);
+                            setError(null);
+                            const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
+                              draftEmailRecipient.trim()
+                            )}&su=${encodeURIComponent(
+                              draftEmailSubject
+                            )}&body=${encodeURIComponent(draftEmailBody)}`;
                             try {
                               await downloadAtsResumePdf(
                                 `${slugifyCompany(activePacket.company)}-resume.pdf`,
                                 draftMarkdown
                               );
+                              window.open(gmailUrl, '_blank', 'noopener,noreferrer');
+                            } catch (err) {
+                              setError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Unable to export ATS PDF.'
+                              );
                             } finally {
                               setExportingPdf(false);
                             }
                           }}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-primary)] bg-[var(--accent-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-white disabled:opacity-60"
                         >
                           {exportingPdf ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
                           ) : (
                             <Download className="h-3.5 w-3.5" />
                           )}
-                          <span>{exportingPdf ? 'Exporting...' : 'Download .pdf'}</span>
+                          <span>Download PDF + Open in Gmail</span>
                         </button>
-                      </div>
-                    </div>
 
-                    <AnimatePresence mode="wait">
-                      <motion.div
-                        key={resumeFormat}
-                        initial={{ opacity: 0, y: 6 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -4 }}
-                        transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                      >
-                        {editingMarkdown && resumeFormat === 'markdown' ? (
-                          <textarea
-                            rows={18}
-                            value={draftMarkdown}
-                            onChange={(e) => setDraftMarkdown(e.target.value)}
-                            aria-label="Edit tailored Markdown resume"
-                            className="w-full rounded-lg border border-[var(--accent-primary)] bg-[var(--bg-canvas)] p-4 font-mono text-xs leading-relaxed text-[var(--text-primary)]"
-                          />
-                        ) : (
-                          <pre className="max-h-[520px] overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-[var(--text-primary)]">
-                            {activeResumeText}
-                          </pre>
-                        )}
-                      </motion.div>
-                    </AnimatePresence>
-                  </div>
-                )}
-
-                {kitTab === 'pitch' && (
-                  <div className="space-y-5">
-                    <div className="space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <label
-                          htmlFor="cover-letter-editor"
-                          className="text-sm font-semibold text-[var(--text-primary)]"
-                        >
-                          Portal Cover Letter
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => void copyValue('cover', draftCoverLetter)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1 text-xs font-medium"
-                        >
-                          {copiedKey === 'cover' ? (
-                            <Check className="h-3.5 w-3.5 text-[var(--success)]" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5" />
-                          )}
-                          <span>{copiedKey === 'cover' ? 'Copied' : 'Copy Cover Letter'}</span>
-                        </button>
-                      </div>
-                      <textarea
-                        id="cover-letter-editor"
-                        rows={9}
-                        value={draftCoverLetter}
-                        onChange={(e) => setDraftCoverLetter(e.target.value)}
-                        className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-sm leading-relaxed text-[var(--text-primary)]"
-                      />
-                    </div>
-
-                    <div className="space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <label
-                          htmlFor="short-pitch-editor"
-                          className="text-sm font-semibold text-[var(--text-primary)]"
-                        >
-                          Recruiter / LinkedIn / DM Pitch
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => void copyValue('pitch', draftShortPitch)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1 text-xs font-medium"
-                        >
-                          {copiedKey === 'pitch' ? (
-                            <Check className="h-3.5 w-3.5 text-[var(--success)]" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5" />
-                          )}
-                          <span>{copiedKey === 'pitch' ? 'Copied' : 'Copy DM Pitch'}</span>
-                        </button>
-                      </div>
-                      <textarea
-                        id="short-pitch-editor"
-                        rows={4}
-                        value={draftShortPitch}
-                        onChange={(e) => setDraftShortPitch(e.target.value)}
-                        className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-sm leading-relaxed text-[var(--text-primary)]"
-                      />
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => void handleSaveEdits()}
-                      className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
-                    >
-                      <Save className="h-3.5 w-3.5" />
-                      <span>{saving ? 'Saving...' : 'Save Letter & Pitch'}</span>
-                    </button>
-                  </div>
-                )}
-
-                {kitTab === 'email' && (
-                  <div className="space-y-4">
-                    <div className="space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <label
-                          htmlFor="email-recipient"
-                          className="block text-xs font-semibold text-[var(--text-primary)]"
-                        >
-                          To (HR / Application Email)
-                        </label>
-                        {activePacket.applicationEmail ? (
-                          <span className="rounded bg-[var(--success-bg)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--success)]">
-                            Extracted from job post
-                          </span>
-                        ) : (
-                          <span className="rounded bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
-                            Enter HR or recruiter email
-                          </span>
-                        )}
-                      </div>
-                      <input
-                        id="email-recipient"
-                        type="email"
-                        value={draftEmailRecipient}
-                        onChange={(e) => setDraftEmailRecipient(e.target.value)}
-                        placeholder="hr@company.com or careers@company.com"
-                        className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-sm text-[var(--text-primary)]"
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="email-subject"
-                        className="block text-xs font-semibold text-[var(--text-primary)]"
-                      >
-                        Email Subject
-                      </label>
-                      <input
-                        id="email-subject"
-                        type="text"
-                        value={draftEmailSubject}
-                        onChange={(e) => setDraftEmailSubject(e.target.value)}
-                        className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)]"
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="email-body"
-                        className="block text-xs font-semibold text-[var(--text-primary)]"
-                      >
-                        Email Body
-                      </label>
-                      <textarea
-                        id="email-body"
-                        rows={10}
-                        value={draftEmailBody}
-                        onChange={(e) => setDraftEmailBody(e.target.value)}
-                        className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-sm leading-relaxed text-[var(--text-primary)]"
-                      />
-                    </div>
-
-                    <p className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 px-3 py-2 text-xs text-[var(--text-secondary)]">
-                      Gmail web compose opens pre-filled with the HR recipient, subject, and body. Use{' '}
-                      <strong className="text-[var(--text-primary)]">Download PDF + Open in Gmail</strong>{' '}
-                      to save your tailored ATS PDF and attach it right before sending.
-                    </p>
-
-                    {gmailDraftLink && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--success)]/30 bg-[var(--success-bg)] px-3 py-2 text-xs text-[var(--success)]">
-                        <span>Saved Gmail draft with your tailored ATS PDF attached.</span>
-                        <a
-                          href={gmailDraftLink}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 font-semibold underline"
-                        >
-                          <span>Open Gmail Drafts</span>
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                      </div>
-                    )}
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <a
-                        href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
-                          draftEmailRecipient.trim()
-                        )}&su=${encodeURIComponent(
-                          draftEmailSubject
-                        )}&body=${encodeURIComponent(draftEmailBody)}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)]"
-                      >
-                        <Send className="h-3.5 w-3.5" />
-                        <span>Open in Gmail</span>
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-
-                      <button
-                        type="button"
-                        disabled={exportingPdf}
-                        onClick={async () => {
-                          setExportingPdf(true);
-                          const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
-                            draftEmailRecipient.trim()
-                          )}&su=${encodeURIComponent(
-                            draftEmailSubject
-                          )}&body=${encodeURIComponent(draftEmailBody)}`;
-                          try {
-                            await downloadAtsResumePdf(
-                              `${slugifyCompany(activePacket.company)}-resume.pdf`,
-                              draftMarkdown
-                            );
-                            window.open(gmailUrl, '_blank', 'noopener,noreferrer');
-                          } finally {
-                            setExportingPdf(false);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-primary)] bg-[var(--accent-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-white disabled:opacity-60"
-                      >
-                        {exportingPdf ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Download className="h-3.5 w-3.5" />
-                        )}
-                        <span>Download PDF + Open in Gmail</span>
-                      </button>
-
-                      {gmailConfigured && (
-                        <button
-                          type="button"
-                          disabled={savingGmailDraft || !draftEmailRecipient.trim()}
-                          onClick={async () => {
-                            setSavingGmailDraft(true);
-                            setError(null);
-                            setEntitlementError(null);
-                            try {
-                              const res = await createGmailDraft({
-                                to: draftEmailRecipient.trim(),
-                                subject: draftEmailSubject,
-                                body: draftEmailBody,
-                                resumeMarkdown: draftMarkdown,
-                                filename: `${slugifyCompany(activePacket.company)}-resume.pdf`,
-                              });
-                              setGmailDraftLink(res.gmailDraftUrl);
-                            } catch (err) {
-                              if (isEntitlementError(err)) {
-                                setEntitlementError(err);
-                              } else {
-                                setError(
-                                  err instanceof Error
-                                    ? err.message
-                                    : 'Unable to create Gmail draft.'
-                                );
+                        {gmailConfigured && (
+                          <button
+                            type="button"
+                            disabled={savingGmailDraft || !draftEmailRecipient.trim()}
+                            onClick={async () => {
+                              setSavingGmailDraft(true);
+                              setError(null);
+                              setEntitlementError(null);
+                              try {
+                                const res = await createGmailDraft({
+                                  to: draftEmailRecipient.trim(),
+                                  subject: draftEmailSubject,
+                                  body: draftEmailBody,
+                                  resumeMarkdown: draftMarkdown,
+                                  filename: `${slugifyCompany(activePacket.company)}-resume.pdf`,
+                                });
+                                setGmailDraftLink(res.gmailDraftUrl);
+                              } catch (err) {
+                                if (isEntitlementError(err)) {
+                                  setEntitlementError(err);
+                                } else {
+                                  setError(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Unable to create Gmail draft.'
+                                  );
+                                }
+                              } finally {
+                                setSavingGmailDraft(false);
                               }
-                            } finally {
-                              setSavingGmailDraft(false);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] disabled:opacity-60"
-                        >
-                          {savingGmailDraft ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Mail className="h-3.5 w-3.5" />
-                          )}
-                          <span>Save Draft to Gmail (with PDF)</span>
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void copyValue(
-                            'email',
-                            `${
-                              draftEmailRecipient.trim()
-                                ? `To: ${draftEmailRecipient.trim()}\n`
-                                : ''
-                            }Subject: ${draftEmailSubject}\n\n${draftEmailBody}`
-                          )
-                        }
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)]"
-                      >
-                        {copiedKey === 'email' ? (
-                          <Check className="h-3.5 w-3.5 text-[var(--success)]" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] disabled:opacity-60"
+                          >
+                            {savingGmailDraft ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Mail className="h-3.5 w-3.5" />
+                            )}
+                            <span>Save Draft to Gmail (with PDF)</span>
+                          </button>
                         )}
-                        <span>{copiedKey === 'email' ? 'Copied' : 'Copy Email'}</span>
-                      </button>
 
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={() => void handleSaveEdits()}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] disabled:opacity-60"
-                      >
-                        <Save className="h-3.5 w-3.5" />
-                        <span>{saving ? 'Saving...' : 'Save Draft'}</span>
-                      </button>
-
-                      {draftEmailRecipient.trim() && (
-                        <a
-                          href={`mailto:${encodeURIComponent(
-                            draftEmailRecipient.trim()
-                          )}?subject=${encodeURIComponent(
-                            draftEmailSubject
-                          )}&body=${encodeURIComponent(draftEmailBody)}`}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyValue(
+                              'email',
+                              `${
+                                draftEmailRecipient.trim()
+                                  ? `To: ${draftEmailRecipient.trim()}\n`
+                                  : ''
+                              }Subject: ${draftEmailSubject}\n\n${draftEmailBody}`
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
                         >
-                          <Mail className="h-3.5 w-3.5" />
-                          <span>Open Mail App</span>
-                        </a>
+                          {copiedKey === 'email' ? (
+                            <Check className="h-3.5 w-3.5 text-[var(--success)]" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                          <span>{copiedKey === 'email' ? 'Copied' : 'Copy Email'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => void handleSaveEdits()}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)] disabled:opacity-60"
+                        >
+                          <Save className="h-3.5 w-3.5" />
+                          <span>{saving ? 'Saving...' : 'Save Draft'}</span>
+                        </button>
+
+                        {draftEmailRecipient.trim() && (
+                          <a
+                            href={`mailto:${encodeURIComponent(
+                              draftEmailRecipient.trim()
+                            )}?subject=${encodeURIComponent(
+                              draftEmailSubject
+                            )}&body=${encodeURIComponent(draftEmailBody)}`}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          >
+                            <Mail className="h-3.5 w-3.5" />
+                            <span>Open Mail App</span>
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {kitTab === 'checklist' && (
+                    <div className="space-y-3">
+                      {activePacket.promptChecklist.length === 0 ? (
+                        <p className="text-sm text-[var(--text-muted)]">
+                          No screening prompt responses generated for this packet.
+                        </p>
+                      ) : (
+                        activePacket.promptChecklist.map((item, idx) => (
+                          <div
+                            key={`prompt-${idx}`}
+                            className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
+                                {item.prompt}
+                              </h3>
+                              <button
+                                type="button"
+                                onClick={() => void copyValue(`chk-${idx}`, item.answer)}
+                                className="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium hover:border-[var(--accent-primary)]"
+                              >
+                                {copiedKey === `chk-${idx}` ? (
+                                  <Check className="h-3 w-3 text-[var(--success)]" />
+                                ) : (
+                                  <Copy className="h-3 w-3" />
+                                )}
+                                <span>{copiedKey === `chk-${idx}` ? 'Copied' : 'Copy'}</span>
+                              </button>
+                            </div>
+                            <p className="text-sm leading-relaxed text-[var(--text-primary)]">
+                              {item.answer}
+                            </p>
+                          </div>
+                        ))
                       )}
                     </div>
-                  </div>
-                )}
-
-                {kitTab === 'checklist' && (
-                  <div className="space-y-3">
-                    {activePacket.promptChecklist.length === 0 ? (
-                      <p className="text-sm text-[var(--text-muted)]">
-                        No screening prompt responses generated for this packet.
-                      </p>
-                    ) : (
-                      activePacket.promptChecklist.map((item, idx) => (
-                        <div
-                          key={`prompt-${idx}`}
-                          className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
-                              {item.prompt}
-                            </h3>
-                            <button
-                              type="button"
-                              onClick={() => void copyValue(`chk-${idx}`, item.answer)}
-                              className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium"
-                            >
-                              {copiedKey === `chk-${idx}` ? (
-                                <Check className="h-3 w-3 text-[var(--success)]" />
-                              ) : (
-                                <Copy className="h-3 w-3" />
-                              )}
-                              <span>{copiedKey === `chk-${idx}` ? 'Copied' : 'Copy'}</span>
-                            </button>
-                          </div>
-                          <p className="text-sm text-[var(--text-primary)]">{item.answer}</p>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                )}
-              </motion.div>
-            </AnimatePresence>
-          </div>
+                  )}
+                </motion.div>
+              </AnimatePresence>
+            </motion.div>
+          </AnimatePresence>
         </div>
       )}
     </div>
@@ -1278,7 +1345,7 @@ function MetricBox({
 }) {
   return (
     <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
-      <p className="text-[11px] text-[var(--text-muted)]">{label}</p>
+      <p className="text-[11px] font-medium text-[var(--text-muted)]">{label}</p>
       <p
         className={`tabular-nums mt-0.5 font-mono text-xl font-bold ${
           accent ? 'text-[var(--accent-primary)]' : 'text-[var(--text-primary)]'

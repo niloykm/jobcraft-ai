@@ -132,6 +132,7 @@ export interface UpdateApplicationRequest {
   shortPitch?: string;
   emailSubject?: string;
   emailBody?: string;
+  packet?: ApplicationPacket;
 }
 
 export interface ApplicationPacket {

@@ -6,6 +6,8 @@ import {
   buildAtsLatex,
   buildAtsMarkdown,
   buildAtsPlainText,
+  markdownToPlainText,
+  resolveBrandConfig,
   type ApplicationPacket,
   type AtsMatchBreakdown,
   type CandidateProfile,
@@ -29,6 +31,32 @@ interface GeminiPacketPayload {
   groundingNotes?: string[];
 }
 
+async function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  label: string
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function stripJsonCodeFences(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+}
+
 @Injectable()
 export class ApplicationsService {
   constructor(private readonly storage: StorageService) {}
@@ -38,10 +66,18 @@ export class ApplicationsService {
   }
 
   update(id: string, dto: UpdateApplicationRequest): ApplicationPacket {
-    const existing = this.storage.getApplicationById(id);
+    const existing =
+      this.storage.getApplicationById(id) ??
+      (dto.packet && dto.packet.id === id ? dto.packet : undefined);
     if (!existing) {
       throw new NotFoundException(`Application packet "${id}" was not found.`);
     }
+
+    const nextMarkdown = dto.tailoredMarkdown ?? existing.tailoredMarkdown;
+    const nextPlainText =
+      dto.tailoredMarkdown !== undefined
+        ? markdownToPlainText(dto.tailoredMarkdown)
+        : existing.tailoredPlainText;
 
     const updated: ApplicationPacket = {
       ...existing,
@@ -49,7 +85,8 @@ export class ApplicationsService {
         dto.applicationEmail !== undefined
           ? dto.applicationEmail.trim() || undefined
           : existing.applicationEmail,
-      tailoredMarkdown: dto.tailoredMarkdown ?? existing.tailoredMarkdown,
+      tailoredMarkdown: nextMarkdown,
+      tailoredPlainText: nextPlainText,
       coverLetter: dto.coverLetter ?? existing.coverLetter,
       shortPitch: dto.shortPitch ?? existing.shortPitch,
       emailSubject: dto.emailSubject ?? existing.emailSubject,
@@ -95,9 +132,10 @@ export class ApplicationsService {
       throw new BadRequestException('Gmail OAuth token response omitted access_token.');
     }
 
+    const brand = resolveBrandConfig(process.env);
     const safeTo = dto.to.replace(/[\r\n]/g, '').trim();
     const safeSubject = dto.subject.replace(/[\r\n]/g, '').trim();
-    const boundary = `jobcraft_${randomUUID().replace(/-/g, '')}`;
+    const boundary = `${brand.storagePrefix}_${randomUUID().replace(/-/g, '')}`;
     const safeFilename = (dto.filename || 'tailored-resume.md')
       .replace(/[^A-Za-z0-9._-]/g, '-')
       .replace(/(?:\.(?:pdf|md))?$/i, '.md');
@@ -216,16 +254,14 @@ export class ApplicationsService {
         );
         generationMode = 'gemini';
         modelUsed = generationModel;
-      } catch (error) {
+      } catch {
         notes.push(
-          `Gemini generation fallback triggered (${
-            error instanceof Error ? error.message : 'API error'
-          }); used deterministic grounded generator.`
+          'AI tailoring was unavailable for this request; completed cleanly with the built-in grounded engine.'
         );
       }
     } else {
       notes.push(
-        'GEMINI_API_KEY is not configured; generated via deterministic grounded kit engine.'
+        'Generated with the built-in grounded engine using your verified profile and job requirements.'
       );
     }
 
@@ -395,19 +431,23 @@ export class ApplicationsService {
       '}',
     ].join('\n');
 
-    const response = await ai.models.generateContent({
-      model,
-      contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
-        temperature: 0.2,
-      },
-    });
+    const response = await withTimeout(
+      ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          temperature: 0.2,
+        },
+      }),
+      14000,
+      'Gemini packet generation'
+    );
 
     const text = response.text?.trim();
     if (!text) throw new Error('Empty response from Gemini API');
 
-    const parsed = JSON.parse(text) as Partial<GeminiPacketPayload>;
+    const parsed = JSON.parse(stripJsonCodeFences(text)) as Partial<GeminiPacketPayload>;
     const checklist: PromptAnswer[] = Array.isArray(parsed.promptChecklist)
       ? parsed.promptChecklist
           .filter(
@@ -492,11 +532,15 @@ export class ApplicationsService {
           ? `My verified technical experience aligns directly with your core stack in ${topMatched.join(
               ', '
             )}.`
-          : `My verified software portfolio reflects hands-on full-stack application delivery.`
+          : profile.skills.length > 0
+            ? `My verified background spans ${profile.skills.slice(0, 5).join(', ')}.`
+            : 'My verified background reflects hands-on software engineering delivery.'
       }`,
       topProjects.length > 0
-        ? `Across recent builds including ${projectSummary}, I have focused on type-safe application architecture, clean API design, and maintainable production code.`
-        : `I prioritize clean TypeScript architecture, reliable APIs, and responsive user experiences.`,
+        ? `Across recent builds including ${projectSummary}, I have focused on clean application architecture, dependable interfaces, and maintainable code.`
+        : profile.experiences[0]
+          ? `Across prior work at ${profile.experiences[0].company}, I focused on reliable engineering delivery and maintainable code.`
+          : 'I prioritize clear engineering architecture, reliable implementation, and thorough verification.',
       ats.adjacentSkills.length > 0 || ats.missingRequiredSkills.length > 0
         ? `Where your requirements extend to ${[
             ...ats.adjacentSkills,
@@ -519,10 +563,16 @@ export class ApplicationsService {
         ? `I build with ${topMatched.join(', ')}${
             topProjects[0] ? ` (most recently in ${topProjects[0].name})` : ''
           }.`
-        : `I have shipped full-stack web applications documented across my GitHub portfolio.`,
+        : profile.skills.length > 0
+          ? `I work across ${profile.skills.slice(0, 4).join(', ')}${
+              topProjects[0] ? ` (including ${topProjects[0].name})` : ''
+            }.`
+          : topProjects[0]
+            ? `My recent verified work includes ${topProjects[0].name}.`
+            : 'I have documented engineering work ready for your review.',
       profile.githubUrl
         ? `Happy to share my tailored resume and code samples here: ${profile.githubUrl}`
-        : `Happy to send over my tailored resume and walk through relevant code.`,
+        : `Happy to send over my tailored resume and walk through relevant work.`,
     ].join(' ');
 
     const emailSubject = `Application: ${job.title} — ${profile.fullName}`;

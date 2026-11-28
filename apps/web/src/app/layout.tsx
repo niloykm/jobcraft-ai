@@ -4,7 +4,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { AppShell } from '@/components/AppShell';
 import { MotionProvider } from '@/components/motion/MotionProvider';
 import { ScrollProgress } from '@/components/motion/ScrollProgress';
-import { brandConfig } from '@/lib/brand';
+import { brandConfig, brandPalette } from '@/lib/brand';
 import './globals.css';
 
 const plusJakartaSans = Plus_Jakarta_Sans({
@@ -20,16 +20,28 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
+  applicationName: brandConfig.productName,
+  creator: brandConfig.companyName,
   title: {
-    default: `${brandConfig.productName} — Job Intake, ATS Alignment & Application Kit`,
+    default: `${brandConfig.productName} — Job Intake, ATS Alignment & Application Packets`,
     template: `%s | ${brandConfig.productName}`,
   },
   description: brandConfig.description,
+  openGraph: {
+    title: `${brandConfig.productName} — Job Intake, ATS Alignment & Application Packets`,
+    description: brandConfig.description,
+    siteName: brandConfig.productName,
+    type: 'website',
+  },
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
-  const htmlStyle = brandConfig.accentColor
-    ? ({ '--accent-primary': brandConfig.accentColor } as CSSProperties)
+  const htmlStyle = brandPalette
+    ? ({
+        '--accent-primary': brandPalette.primary,
+        '--accent-hover': brandPalette.hover,
+        '--accent-soft': brandPalette.soft,
+      } as CSSProperties)
     : undefined;
 
   return (

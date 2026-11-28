@@ -2,6 +2,7 @@ import {
   extractSkillsFromText,
   normalizeSkillName,
   resolveBrandConfig,
+  truncateAtWordBoundary,
   type CandidateProfile,
   type IngestProfileRequest,
   type IngestProfileResponse,
@@ -99,7 +100,7 @@ async function fetchRepoReadmeExcerpt(fullName: string): Promise<string | undefi
       .replace(/[#*`~_]{1,}/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    return cleaned ? cleaned.slice(0, 380) : undefined;
+    return cleaned ? truncateAtWordBoundary(cleaned, 380) : undefined;
   } catch {
     return undefined;
   }
@@ -137,7 +138,7 @@ function mapRepoToProject(repo: GitHubRepo, readmeExcerpt?: string): VerifiedPro
     url: repo.html_url,
     description:
       repo.description?.trim() ||
-      readmeExcerpt?.slice(0, 180) ||
+      (readmeExcerpt ? truncateAtWordBoundary(readmeExcerpt, 180) : '') ||
       `Public ${repo.language || 'software'} repository on GitHub.`,
     highlights,
     technologies: Array.from(techSet).slice(0, 10),
@@ -169,6 +170,11 @@ async function fetchGitHubProfileAndRepos(username: string): Promise<{
     } else if (userRes.status === 404) {
       warnings.push(`GitHub user "${username}" was not found (HTTP 404).`);
       return { user: null, projects: [], skills: [], warnings };
+    } else if (userRes.status === 403) {
+      warnings.push(
+        'GitHub public API rate limit reached (HTTP 403). Configure GITHUB_TOKEN or paste your resume text to continue.'
+      );
+      return { user: null, projects: [], skills: [], warnings };
     } else {
       warnings.push(`GitHub user lookup returned HTTP ${userRes.status}.`);
     }
@@ -189,6 +195,10 @@ async function fetchGitHubProfileAndRepos(username: string): Promise<{
     );
     if (reposRes.ok) {
       repos = (await reposRes.json()) as GitHubRepo[];
+    } else if (reposRes.status === 403) {
+      warnings.push(
+        'GitHub repositories lookup reached the public API rate limit (HTTP 403). Configure GITHUB_TOKEN or paste your resume text.'
+      );
     } else {
       warnings.push(`GitHub repositories lookup returned HTTP ${reposRes.status}.`);
     }
@@ -411,7 +421,7 @@ function parseResumeText(raw: string): ParsedResume {
       continue;
     }
     const cleaned = line.replace(/^#+\s*/, '').trim();
-    const parts = cleaned.split(/\s*[—|–]\s*|\s+\|\s+/).map((p) => p.trim());
+    const parts = cleaned.split(/\s+[—–]\s+|\s*\|\s*/).map((p) => p.trim());
     curExp = {
       id: `exp-${experiences.length + 1}`,
       role: parts[0] || cleaned,
@@ -477,13 +487,38 @@ function parseResumeText(raw: string): ParsedResume {
       continue;
     }
     const cleaned = line.replace(/^[-*•#]+\s*/, '').trim();
-    const parts = cleaned.split(/\s*[|,—]\s*/).map((p) => p.trim());
+    const parts = cleaned.split(/\s*\|\s*|\s+[—–]\s+/).map((p) => p.trim());
     education.push({
       id: `edu-${education.length + 1}`,
       degree: parts[0] || cleaned,
       institution: parts[1] || '',
       period: parts[2] || '',
     });
+  }
+
+  let location: string | undefined;
+  for (const line of sections.header) {
+    const segments = line
+      .replace(/^#+\s*/, '')
+      .split(/\s*[|•]\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const seg of segments) {
+      if (fullName && seg.toLowerCase() === fullName.toLowerCase()) continue;
+      if (
+        seg.includes('@') ||
+        /https?:\/\//i.test(seg) ||
+        /github\.com\//i.test(seg) ||
+        /(?:\+?\d[\d\s\-()]{7,18}\d)/.test(seg)
+      ) {
+        continue;
+      }
+      if (seg.length >= 2 && seg.length <= 50) {
+        location = seg;
+        break;
+      }
+    }
+    if (location) break;
   }
 
   const explicitTokens = sections.skills
@@ -502,6 +537,7 @@ function parseResumeText(raw: string): ParsedResume {
     fullName,
     email: emailMatch?.[0],
     phone: phoneMatch?.[0]?.trim(),
+    location,
     links: Array.from(new Set(urlMatches)),
     githubUsername: githubMatch?.[1],
     summary: sections.summary.join(' ').trim(),
@@ -598,6 +634,13 @@ export async function ingestCandidateProfile(
     warnings.push(...res.warnings);
     ghProjects.push(...res.projects);
     for (const s of res.skills) ghSkills.add(s);
+  }
+
+  if (!resumeText && !ghUser && ghProjects.length === 0) {
+    throw new Error(
+      warnings[0] ||
+        'Unable to load public GitHub data. Check the username or paste your resume text.'
+    );
   }
 
   const mergedProjects = mergeProjects(parsed.projects, ghProjects);

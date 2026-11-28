@@ -1,4 +1,12 @@
-import { resolveBrandConfig, type BrandConfig } from '@jobcraft/shared';
+import {
+  deriveAccentPalette,
+  resolveBrandConfig,
+  type AccentPalette,
+  type BrandConfig,
+  type IntakePlatform,
+  type UrlFetchStatus,
+  type WorkMode,
+} from '@jobcraft/shared';
 
 /**
  * Explicitly reference each NEXT_PUBLIC_* key so Next.js statically inlines
@@ -15,9 +23,25 @@ export const brandConfig: BrandConfig = resolveBrandConfig({
   NEXT_PUBLIC_SUPPORT_URL: process.env.NEXT_PUBLIC_SUPPORT_URL,
   NEXT_PUBLIC_PRIVACY_URL: process.env.NEXT_PUBLIC_PRIVACY_URL,
   NEXT_PUBLIC_TERMS_URL: process.env.NEXT_PUBLIC_TERMS_URL,
+  NEXT_PUBLIC_BRAND_FOOTER_NOTE: process.env.NEXT_PUBLIC_BRAND_FOOTER_NOTE,
   NEXT_PUBLIC_BRAND_ACCENT: process.env.NEXT_PUBLIC_BRAND_ACCENT,
+  NEXT_PUBLIC_BRAND_ACCENT_HOVER: process.env.NEXT_PUBLIC_BRAND_ACCENT_HOVER,
   NEXT_PUBLIC_BILLING_UPGRADE_URL: process.env.NEXT_PUBLIC_BILLING_UPGRADE_URL,
 });
+
+/**
+ * Cohesive accent palette computed only when NEXT_PUBLIC_BRAND_ACCENT is configured.
+ */
+export const brandPalette: AccentPalette | undefined = brandConfig.accentColor
+  ? (() => {
+      const derived = deriveAccentPalette(brandConfig.accentColor);
+      return {
+        primary: derived.primary,
+        hover: brandConfig.accentHoverColor ?? derived.hover,
+        soft: brandConfig.accentSoftColor ?? derived.soft,
+      };
+    })()
+  : undefined;
 
 /**
  * Ensures rendered links only permit safe http/https URLs.
@@ -33,6 +57,61 @@ export function safeHttpHref(raw?: string): string | undefined {
     // ignore malformed URL
   }
   return undefined;
+}
+
+export function formatPlatformLabel(platform: IntakePlatform): string {
+  switch (platform) {
+    case 'linkedin':
+      return 'LinkedIn';
+    case 'facebook':
+      return 'Facebook';
+    case 'web':
+      return 'Web URL';
+    case 'pasted':
+      return 'Pasted Text';
+  }
+}
+
+export function formatWorkModeLabel(mode: WorkMode): string {
+  switch (mode) {
+    case 'remote':
+      return 'Remote';
+    case 'hybrid':
+      return 'Hybrid';
+    case 'onsite':
+      return 'On-site';
+    case 'unspecified':
+      return 'Flexible / Unspecified';
+  }
+}
+
+export function formatUrlStatusTitle(
+  platform: IntakePlatform,
+  status: UrlFetchStatus
+): string {
+  const sourceLabel =
+    platform === 'linkedin'
+      ? 'LinkedIn'
+      : platform === 'facebook'
+        ? 'Facebook'
+        : platform === 'web'
+          ? 'This site'
+          : 'The source URL';
+
+  switch (status) {
+    case 'login_wall':
+      return `${sourceLabel} requires sign-in to view this post`;
+    case 'blocked':
+      return `${sourceLabel} restricted automated fetching`;
+    case 'thin_html':
+      return `${sourceLabel} did not expose full requirements`;
+    case 'timeout':
+      return `${sourceLabel} request timed out`;
+    case 'invalid_url':
+      return 'Invalid or private URL';
+    default:
+      return 'Automatic fetch unavailable';
+  }
 }
 
 const SHORT_TIMESTAMP_FORMATTER = new Intl.DateTimeFormat('en-US', {

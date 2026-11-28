@@ -6,6 +6,7 @@ import {
   extractBestApplicationEmail,
   extractSkillsFromText,
   isSafeExternalUrl,
+  normalizeExternalUrl,
   normalizeSkillName,
   resolveBrandConfig,
   type CandidateProfile,
@@ -16,6 +17,32 @@ import {
   type WorkMode,
 } from '@jobcraft/shared';
 import { StorageService } from '../storage/storage.service';
+
+async function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  label: string
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function stripJsonCodeFences(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+}
 
 interface UrlFetchOutcome {
   platform: IntakePlatform;
@@ -55,22 +82,46 @@ export class JobsService {
   }
 
   async intake(dto: JobIntakeRequest): Promise<ParsedJobPost> {
-    const sourceUrl = dto.sourceUrl?.trim() || undefined;
+    const rawUrl = dto.sourceUrl?.trim();
+    const sourceUrl = rawUrl ? normalizeExternalUrl(rawUrl) : undefined;
     const pastedText = dto.pastedText?.trim() || '';
 
     if (!sourceUrl && !pastedText) {
       throw new BadRequestException(
-        'Provide a LinkedIn/Facebook/web URL or paste the job description/post text.'
+        'Provide a job board, LinkedIn, or social URL, or paste the job description text.'
       );
     }
 
-    const urlOutcome = sourceUrl
-      ? await this.fetchUrlMetadata(sourceUrl)
-      : {
-          platform: 'pasted' as IntakePlatform,
-          urlStatus: 'not_provided' as UrlFetchStatus,
+    let urlOutcome: UrlFetchOutcome;
+    if (!sourceUrl) {
+      urlOutcome = {
+        platform: 'pasted',
+        urlStatus: 'not_provided',
+        extractedText: '',
+      };
+    } else {
+      const platform = this.classifyPlatform(sourceUrl);
+      if (
+        pastedText.length >= 120 &&
+        (platform === 'linkedin' || platform === 'facebook')
+      ) {
+        urlOutcome = {
+          platform,
+          urlStatus: 'ok',
           extractedText: '',
         };
+      } else {
+        const fetched = await this.fetchUrlMetadata(sourceUrl);
+        urlOutcome =
+          pastedText.length >= 120 && fetched.urlStatus !== 'ok'
+            ? {
+                ...fetched,
+                urlNotice: undefined,
+                extractedText: '',
+              }
+            : fetched;
+      }
+    }
 
     const combinedText = [pastedText, urlOutcome.extractedText]
       .filter(Boolean)
@@ -234,9 +285,12 @@ export class JobsService {
       const html = (await res.text()).slice(0, 120_000);
 
       const lowerHtml = html.toLowerCase();
-      const hitLoginWall =
-        /authwall|\/login|checkpoint\/|sign in to view|log into facebook|you must log in/i.test(
-          `${finalUrl} ${lowerHtml.slice(0, 8000)}`
+      const redirectedToAuth = /authwall|\/login|checkpoint\/|\/uas\/login/i.test(
+        finalUrl
+      );
+      const hasAuthWallCopy =
+        /authwall|sign in to view|join linkedin|log into facebook|you must log in to continue/i.test(
+          lowerHtml.slice(0, 12000)
         );
 
       const ogTitle = this.extractMetaTag(html, 'og:title');
@@ -252,6 +306,10 @@ export class JobsService {
         )
       );
       const bodyText = this.stripHtmlBody(html);
+      const hasJobKeywords =
+        /\b(requirements?|responsibilities|qualifications|experience|apply\s+now|what\s+you.?ll\s+do)\b/i.test(
+          bodyText
+        );
 
       const combinedMeta = [
         ogTitle || titleTag,
@@ -265,13 +323,19 @@ export class JobsService {
       const candidateText =
         bodyText.length > combinedMeta.length ? bodyText : combinedMeta;
 
-      if (hitLoginWall && candidateText.length < 320) {
+      if (
+        redirectedToAuth ||
+        (hasAuthWallCopy && (!hasJobKeywords || candidateText.length < 400))
+      ) {
         return {
           platform,
           urlStatus: 'login_wall',
-          urlNotice: `${label} requires login to view full post details. Paste the job description or post content below to analyze and generate your packet.`,
-          extractedTitle: ogTitle || titleTag,
-          extractedText: combinedMeta.length >= 80 ? combinedMeta : '',
+          urlNotice: `${label} requires sign-in to view full post details. Paste the job description or post content below to analyze and generate your packet.`,
+          extractedTitle: redirectedToAuth ? undefined : ogTitle || titleTag,
+          extractedText:
+            !redirectedToAuth && hasJobKeywords && combinedMeta.length >= 100
+              ? combinedMeta
+              : '',
         };
       }
 
@@ -521,19 +585,23 @@ export class JobsService {
       '}',
     ].join('\n');
 
-    const response = await ai.models.generateContent({
-      model,
-      contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
-        temperature: 0.1,
-      },
-    });
+    const response = await withTimeout(
+      ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          temperature: 0.1,
+        },
+      }),
+      8000,
+      'Gemini job extraction'
+    );
 
     const text = response.text?.trim();
     if (!text) return fallback;
 
-    const parsed = JSON.parse(text) as Partial<ExtractedFields>;
+    const parsed = JSON.parse(stripJsonCodeFences(text)) as Partial<ExtractedFields>;
     const normalizeList = (arr: unknown): string[] =>
       Array.isArray(arr)
         ? Array.from(

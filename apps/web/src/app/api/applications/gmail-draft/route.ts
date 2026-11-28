@@ -1,7 +1,8 @@
 import { randomUUID } from 'crypto';
-import type {
-  CreateGmailDraftRequest,
-  CreateGmailDraftResponse,
+import {
+  resolveBrandConfig,
+  type CreateGmailDraftRequest,
+  type CreateGmailDraftResponse,
 } from '@jobcraft/shared';
 import { NextResponse } from 'next/server';
 import { buildAtsResumePdfBytes } from '@/lib/pdf';
@@ -63,9 +64,10 @@ export async function POST(req: Request) {
       );
     }
 
+    const brand = resolveBrandConfig(process.env);
     const safeTo = dto.to.replace(/[\r\n]/g, '').trim();
     const safeSubject = dto.subject.replace(/[\r\n]/g, '').trim();
-    const boundary = `jobcraft_${randomUUID().replace(/-/g, '')}`;
+    const boundary = `${brand.storagePrefix}_${randomUUID().replace(/-/g, '')}`;
     const safeFilename = (dto.filename || 'tailored-resume.pdf')
       .replace(/[^A-Za-z0-9._-]/g, '-')
       .replace(/(\.pdf)?$/i, '.pdf');

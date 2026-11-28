@@ -1,19 +1,20 @@
-import type {
-  ApplicationPacket,
-  CandidateProfile,
-  CreateGmailDraftRequest,
-  CreateGmailDraftResponse,
-  EntitlementFeature,
-  GenerateApplicationRequest,
-  HealthResponse,
-  IngestProfileRequest,
-  IngestProfileResponse,
-  JobIntakeRequest,
-  ParsedJobPost,
-  UpdateApplicationRequest,
+import {
+  markdownToPlainText,
+  type ApplicationPacket,
+  type CandidateProfile,
+  type CreateGmailDraftRequest,
+  type CreateGmailDraftResponse,
+  type EntitlementFeature,
+  type GenerateApplicationRequest,
+  type HealthResponse,
+  type IngestProfileRequest,
+  type IngestProfileResponse,
+  type JobIntakeRequest,
+  type ParsedJobPost,
+  type UpdateApplicationRequest,
 } from '@jobcraft/shared';
 import { brandConfig } from './brand';
-import { EntitlementError } from './entitlements';
+import { EntitlementError, isEntitlementError } from './entitlements';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '') || '';
 
@@ -22,12 +23,22 @@ const PROFILE_KEY = `${PREFIX}.profile`;
 const JOBS_KEY = `${PREFIX}.jobs`;
 const APPS_KEY = `${PREFIX}.applications`;
 const ACTIVE_PACKET_KEY = `${PREFIX}.active_packet_id`;
+const DELETED_JOBS_KEY = `${PREFIX}.deleted_jobs`;
+const DELETED_APPS_KEY = `${PREFIX}.deleted_applications`;
+const PROFILE_CLEARED_AT_KEY = `${PREFIX}.profile_cleared_at`;
+
+export const WORKSPACE_UPDATED_EVENT = `${PREFIX}:workspace-updated`;
 
 const LEGACY_KEYS: Record<string, string> = {
   [PROFILE_KEY]: 'jobcraft.profile',
   [JOBS_KEY]: 'jobcraft.jobs',
   [APPS_KEY]: 'jobcraft.applications',
 };
+
+function emitWorkspaceUpdate(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(WORKSPACE_UPDATED_EVENT));
+}
 
 function readLocal<T>(key: string, fallback: T): T {
   if (typeof window === 'undefined') return fallback;
@@ -67,6 +78,59 @@ function removeLocal(key: string): void {
   }
 }
 
+function readDeletedIds(key: string): Set<string> {
+  const list = readLocal<string[]>(key, []);
+  return new Set(Array.isArray(list) ? list : []);
+}
+
+function addDeletedId(key: string, id: string): void {
+  const existing = readLocal<string[]>(key, []);
+  const next = [id, ...existing.filter((item) => item !== id)].slice(0, 100);
+  writeLocal(key, next);
+}
+
+function removeDeletedId(key: string, id: string): void {
+  const existing = readLocal<string[]>(key, []);
+  if (!existing.includes(id)) return;
+  writeLocal(
+    key,
+    existing.filter((item) => item !== id)
+  );
+}
+
+function parseTimestamp(iso?: string): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+export interface WorkspaceSummary {
+  jobsCount: number;
+  hasProfile: boolean;
+  skillsCount: number;
+  packetsCount: number;
+}
+
+export function readWorkspaceSummary(): WorkspaceSummary {
+  if (typeof window === 'undefined') {
+    return {
+      jobsCount: 0,
+      hasProfile: false,
+      skillsCount: 0,
+      packetsCount: 0,
+    };
+  }
+  const profile = readLocal<CandidateProfile | null>(PROFILE_KEY, null);
+  const jobs = readLocal<ParsedJobPost[]>(JOBS_KEY, []);
+  const apps = readLocal<ApplicationPacket[]>(APPS_KEY, []);
+  return {
+    jobsCount: Array.isArray(jobs) ? jobs.filter((j) => Boolean(j.rawText)).length : 0,
+    hasProfile: Boolean(profile),
+    skillsCount: profile?.skills?.length ?? 0,
+    packetsCount: Array.isArray(apps) ? apps.length : 0,
+  };
+}
+
 interface ApiErrorBody {
   message?: string | string[];
   code?: string;
@@ -102,14 +166,39 @@ async function parseErrorAndThrow(response: Response, fallbackPrefix: string): P
   throw new Error(message);
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, {
+async function fetchWithTimeout(
+  url: string,
+  init?: RequestInit & { timeoutMs?: number }
+): Promise<Response> {
+  const { timeoutMs = 15000, ...rest } = init ?? {};
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...rest,
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      throw new Error('The request timed out. Please try again.');
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function requestJson<T>(
+  path: string,
+  init?: RequestInit & { timeoutMs?: number }
+): Promise<T> {
+  const response = await fetchWithTimeout(`${API_BASE}${path}`, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
       ...(init?.headers ?? {}),
     },
-    cache: 'no-store',
   });
 
   if (!response.ok) {
@@ -120,14 +209,22 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export async function fetchHealth(): Promise<HealthResponse> {
-  return requestJson<HealthResponse>('/api/health');
+  return requestJson<HealthResponse>('/api/health', { timeoutMs: 6000 });
 }
 
 export async function fetchProfile(): Promise<CandidateProfile | null> {
+  const clearedAt = readLocal<string | null>(PROFILE_CLEARED_AT_KEY, null);
   try {
     const data = await requestJson<{ profile: CandidateProfile | null }>('/api/profile');
     if (data.profile) {
+      const serverUpdated = parseTimestamp(data.profile.updatedAt);
+      const clearedMs = parseTimestamp(clearedAt ?? undefined);
+      if (clearedAt && serverUpdated <= clearedMs) {
+        return null;
+      }
+      removeLocal(PROFILE_CLEARED_AT_KEY);
       writeLocal(PROFILE_KEY, data.profile);
+      emitWorkspaceUpdate();
       return data.profile;
     }
   } catch {
@@ -137,7 +234,9 @@ export async function fetchProfile(): Promise<CandidateProfile | null> {
 }
 
 export async function clearProfile(): Promise<void> {
+  writeLocal(PROFILE_CLEARED_AT_KEY, new Date().toISOString());
   removeLocal(PROFILE_KEY);
+  emitWorkspaceUpdate();
   try {
     await requestJson<{ cleared: boolean }>('/api/profile', {
       method: 'DELETE',
@@ -160,10 +259,10 @@ export async function parseResumeFile(
   const formData = new FormData();
   formData.append('file', file);
 
-  const response = await fetch(`${API_BASE}/api/profile/parse-file`, {
+  const response = await fetchWithTimeout(`${API_BASE}/api/profile/parse-file`, {
     method: 'POST',
     body: formData,
-    cache: 'no-store',
+    timeoutMs: 25000,
   });
 
   if (!response.ok) {
@@ -179,8 +278,11 @@ export async function ingestProfile(
   const result = await requestJson<IngestProfileResponse>('/api/profile/ingest', {
     method: 'POST',
     body: JSON.stringify(payload),
+    timeoutMs: 25000,
   });
+  removeLocal(PROFILE_CLEARED_AT_KEY);
   writeLocal(PROFILE_KEY, result.profile);
+  emitWorkspaceUpdate();
   return result;
 }
 
@@ -195,31 +297,43 @@ export async function intakeJobPost(
   const parsed = await requestJson<ParsedJobPost>('/api/jobs/intake', {
     method: 'POST',
     body: JSON.stringify(body),
+    timeoutMs: 25000,
   });
 
   if (parsed.rawText) {
+    removeDeletedId(DELETED_JOBS_KEY, parsed.id);
     const existing = readLocal<ParsedJobPost[]>(JOBS_KEY, []);
     writeLocal(
       JOBS_KEY,
       [parsed, ...existing.filter((item) => item.id !== parsed.id)].slice(0, 40)
     );
+    emitWorkspaceUpdate();
   }
   return parsed;
 }
 
 export async function fetchJobs(): Promise<ParsedJobPost[]> {
-  const local = readLocal<ParsedJobPost[]>(JOBS_KEY, []);
+  const deletedIds = readDeletedIds(DELETED_JOBS_KEY);
+  const local = readLocal<ParsedJobPost[]>(JOBS_KEY, []).filter(
+    (item) => !deletedIds.has(item.id)
+  );
   try {
     const data = await requestJson<{ jobs: ParsedJobPost[] }>('/api/jobs');
     const mergedMap = new Map<string, ParsedJobPost>();
-    for (const j of data.jobs) mergedMap.set(j.id, j);
+    for (const j of data.jobs) {
+      if (!deletedIds.has(j.id)) mergedMap.set(j.id, j);
+    }
     for (const j of local) {
-      if (!mergedMap.has(j.id)) mergedMap.set(j.id, j);
+      const existing = mergedMap.get(j.id);
+      if (!existing || parseTimestamp(j.createdAt) > parseTimestamp(existing.createdAt)) {
+        mergedMap.set(j.id, j);
+      }
     }
     const merged = Array.from(mergedMap.values()).sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      (a, b) => parseTimestamp(b.createdAt) - parseTimestamp(a.createdAt)
     );
     writeLocal(JOBS_KEY, merged);
+    emitWorkspaceUpdate();
     return merged;
   } catch {
     return local;
@@ -227,11 +341,13 @@ export async function fetchJobs(): Promise<ParsedJobPost[]> {
 }
 
 export async function deleteJob(id: string): Promise<void> {
+  addDeletedId(DELETED_JOBS_KEY, id);
   const existing = readLocal<ParsedJobPost[]>(JOBS_KEY, []);
   writeLocal(
     JOBS_KEY,
     existing.filter((item) => item.id !== id)
   );
+  emitWorkspaceUpdate();
   try {
     await requestJson<{ deleted: boolean; id: string }>(
       `/api/jobs/${encodeURIComponent(id)}`,
@@ -254,31 +370,44 @@ export async function generateApplication(
   const packet = await requestJson<ApplicationPacket>('/api/applications/generate', {
     method: 'POST',
     body: JSON.stringify(body),
+    timeoutMs: 25000,
   });
 
+  removeDeletedId(DELETED_APPS_KEY, packet.id);
   const existing = readLocal<ApplicationPacket[]>(APPS_KEY, []);
   writeLocal(
     APPS_KEY,
     [packet, ...existing.filter((item) => item.id !== packet.id)].slice(0, 50)
   );
+  saveActivePacketId(packet.id);
+  emitWorkspaceUpdate();
   return packet;
 }
 
 export async function fetchApplications(): Promise<ApplicationPacket[]> {
-  const local = readLocal<ApplicationPacket[]>(APPS_KEY, []);
+  const deletedIds = readDeletedIds(DELETED_APPS_KEY);
+  const local = readLocal<ApplicationPacket[]>(APPS_KEY, []).filter(
+    (item) => !deletedIds.has(item.id)
+  );
   try {
     const data = await requestJson<{ applications: ApplicationPacket[] }>(
       '/api/applications'
     );
     const mergedMap = new Map<string, ApplicationPacket>();
-    for (const a of data.applications) mergedMap.set(a.id, a);
+    for (const a of data.applications) {
+      if (!deletedIds.has(a.id)) mergedMap.set(a.id, a);
+    }
     for (const a of local) {
-      if (!mergedMap.has(a.id)) mergedMap.set(a.id, a);
+      const existing = mergedMap.get(a.id);
+      if (!existing || parseTimestamp(a.updatedAt) > parseTimestamp(existing.updatedAt)) {
+        mergedMap.set(a.id, a);
+      }
     }
     const merged = Array.from(mergedMap.values()).sort(
-      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+      (a, b) => parseTimestamp(b.updatedAt) - parseTimestamp(a.updatedAt)
     );
     writeLocal(APPS_KEY, merged);
+    emitWorkspaceUpdate();
     return merged;
   } catch {
     return local;
@@ -297,23 +426,34 @@ export async function updateApplication(
       `/api/applications/${encodeURIComponent(id)}`,
       {
         method: 'PATCH',
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          ...payload,
+          packet: payload.packet ?? localMatch,
+        }),
       }
     );
-    writeLocal(
-      APPS_KEY,
-      existing.map((a) => (a.id === id ? updated : a))
-    );
+    const nextList = existing.some((a) => a.id === id)
+      ? existing.map((a) => (a.id === id ? updated : a))
+      : [updated, ...existing];
+    writeLocal(APPS_KEY, nextList);
+    emitWorkspaceUpdate();
     return updated;
   } catch (error) {
-    if (!localMatch) throw error;
+    if (isEntitlementError(error) || !localMatch) throw error;
+    const nextMarkdown = payload.tailoredMarkdown ?? localMatch.tailoredMarkdown;
+    const nextPlainText =
+      payload.tailoredMarkdown !== undefined
+        ? markdownToPlainText(payload.tailoredMarkdown)
+        : localMatch.tailoredPlainText;
+
     const updatedLocal: ApplicationPacket = {
       ...localMatch,
       applicationEmail:
         payload.applicationEmail !== undefined
           ? payload.applicationEmail.trim() || undefined
           : localMatch.applicationEmail,
-      tailoredMarkdown: payload.tailoredMarkdown ?? localMatch.tailoredMarkdown,
+      tailoredMarkdown: nextMarkdown,
+      tailoredPlainText: nextPlainText,
       coverLetter: payload.coverLetter ?? localMatch.coverLetter,
       shortPitch: payload.shortPitch ?? localMatch.shortPitch,
       emailSubject: payload.emailSubject ?? localMatch.emailSubject,
@@ -324,6 +464,7 @@ export async function updateApplication(
       APPS_KEY,
       existing.map((a) => (a.id === id ? updatedLocal : a))
     );
+    emitWorkspaceUpdate();
     return updatedLocal;
   }
 }
@@ -334,15 +475,18 @@ export async function createGmailDraft(
   return requestJson<CreateGmailDraftResponse>('/api/applications/gmail-draft', {
     method: 'POST',
     body: JSON.stringify(payload),
+    timeoutMs: 25000,
   });
 }
 
 export async function deleteApplication(id: string): Promise<void> {
+  addDeletedId(DELETED_APPS_KEY, id);
   const existing = readLocal<ApplicationPacket[]>(APPS_KEY, []);
   writeLocal(
     APPS_KEY,
     existing.filter((item) => item.id !== id)
   );
+  emitWorkspaceUpdate();
   try {
     await requestJson<{ deleted: boolean; id: string }>(
       `/api/applications/${encodeURIComponent(id)}`,

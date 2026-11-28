@@ -19,10 +19,12 @@ jobcraft-ai/
 │   ├── web/                        # Next.js 15 App Router frontend + standalone API routes (port 3000)
 │   │   └── src/
 │   │       ├── app/
-│   │       │   ├── page.tsx        # / — Job Intake & live ATS alignment preview
-│   │       │   ├── profile/        # /profile — Candidate Grounding (PDF/MD/LaTeX/TXT + GitHub)
-│   │       │   ├── packets/        # /packets — Application Studio (resume, cover letter, DM, email, exports)
+│   │       │   ├── page.tsx        # / — Step 1: Job Post Intake & live ATS preview
+│   │       │   ├── candidate/      # /candidate — Step 2: Candidate & GitHub Grounding (PDF/MD/LaTeX/TXT + GitHub)
+│   │       │   ├── profile/        # /profile — Legacy redirect to /candidate
+│   │       │   ├── packets/        # /packets — Step 3: ATS Alignment & Application Packet Studio
 │   │       │   ├── error.tsx       # App Router error boundary
+│   │       │   ├── global-error.tsx # Root App Router error boundary
 │   │       │   ├── not-found.tsx   # App Router 404 fallback
 │   │       │   └── api/            # Standalone route handlers (mirrors NestJS API)
 │   │       ├── components/         # AppShell, EntitlementNotice, Framer Motion primitives
@@ -85,7 +87,9 @@ pnpm dev:web   # Next.js Web on http://localhost:3000
 | `NEXT_PUBLIC_BRAND_COMPANY` | `JobCraft` | Company identifier in brand config |
 | `NEXT_PUBLIC_BRAND_LOGO_TEXT` | `JC` | Monogram inside header badge (up to 4 chars) |
 | `NEXT_PUBLIC_STORAGE_PREFIX` | `jobcraft_ats` | Browser `localStorage`/`sessionStorage` key prefix |
-| `NEXT_PUBLIC_BRAND_ACCENT` | `#1D4ED8` | Optional hex override for `--accent-primary` |
+| `NEXT_PUBLIC_BRAND_ACCENT` | `#1D4ED8` | Optional hex override for `--accent-primary` (auto-derives hover/soft tints) |
+| `NEXT_PUBLIC_BRAND_ACCENT_HOVER` | *(derived)* | Optional hex override for `--accent-hover` |
+| `NEXT_PUBLIC_BRAND_FOOTER_NOTE` | *(default)* | Optional right-hand footer note when legal/support links are unset |
 | `NEXT_PUBLIC_SUPPORT_EMAIL` | *(unset)* | Optional `mailto:` link shown in footer |
 | `NEXT_PUBLIC_SUPPORT_URL` | *(unset)* | Optional Support link shown in footer |
 | `NEXT_PUBLIC_PRIVACY_URL` | *(unset)* | Optional Privacy link shown in footer |

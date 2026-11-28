@@ -1,4 +1,4 @@
-import type { UpdateApplicationRequest } from '@jobcraft/shared';
+import { markdownToPlainText, type UpdateApplicationRequest } from '@jobcraft/shared';
 import { NextResponse } from 'next/server';
 import {
   deleteStoredApplication,
@@ -13,7 +13,11 @@ export async function PATCH(
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
-  const existing = getStoredApplicationById(id);
+  const dto = (await req.json()) as UpdateApplicationRequest;
+  const existing =
+    getStoredApplicationById(id) ??
+    (dto.packet && dto.packet.id === id ? dto.packet : undefined);
+
   if (!existing) {
     return NextResponse.json(
       { message: `Application packet "${id}" was not found.` },
@@ -21,14 +25,20 @@ export async function PATCH(
     );
   }
 
-  const dto = (await req.json()) as UpdateApplicationRequest;
+  const nextMarkdown = dto.tailoredMarkdown ?? existing.tailoredMarkdown;
+  const nextPlainText =
+    dto.tailoredMarkdown !== undefined
+      ? markdownToPlainText(dto.tailoredMarkdown)
+      : existing.tailoredPlainText;
+
   const updated = saveStoredApplication({
     ...existing,
     applicationEmail:
       dto.applicationEmail !== undefined
         ? dto.applicationEmail.trim() || undefined
         : existing.applicationEmail,
-    tailoredMarkdown: dto.tailoredMarkdown ?? existing.tailoredMarkdown,
+    tailoredMarkdown: nextMarkdown,
+    tailoredPlainText: nextPlainText,
     coverLetter: dto.coverLetter ?? existing.coverLetter,
     shortPitch: dto.shortPitch ?? existing.shortPitch,
     emailSubject: dto.emailSubject ?? existing.emailSubject,

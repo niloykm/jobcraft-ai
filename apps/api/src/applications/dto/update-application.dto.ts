@@ -1,5 +1,8 @@
-import { IsOptional, IsString } from 'class-validator';
-import type { UpdateApplicationRequest } from '@jobcraft/shared';
+import { IsObject, IsOptional, IsString } from 'class-validator';
+import type {
+  ApplicationPacket,
+  UpdateApplicationRequest,
+} from '@jobcraft/shared';
 
 export class UpdateApplicationDto implements UpdateApplicationRequest {
   @IsOptional()
@@ -25,4 +28,8 @@ export class UpdateApplicationDto implements UpdateApplicationRequest {
   @IsOptional()
   @IsString()
   emailBody?: string;
+
+  @IsOptional()
+  @IsObject()
+  packet?: ApplicationPacket;
 }
