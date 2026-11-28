@@ -1,11 +1,15 @@
+import { resolveBrandConfig, type HealthResponse } from '@jobcraft/shared';
 import { NextResponse } from 'next/server';
-import type { HealthResponse } from '@jobcraft/shared';
+import { getEntitlementMode } from '@/lib/server/entitlements';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(): Promise<NextResponse<HealthResponse>> {
+  const brand = resolveBrandConfig(process.env);
   return NextResponse.json({
     status: 'ok',
+    brandName: brand.productName,
+    entitlementMode: getEntitlementMode(),
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
     extractionModel:
       process.env.GEMINI_EXTRACTION_MODEL?.trim() || 'gemini-2.5-flash',

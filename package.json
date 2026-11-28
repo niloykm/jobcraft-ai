@@ -6,6 +6,7 @@
   "scripts": {
     "build:shared": "pnpm --filter @jobcraft/shared build",
     "build": "pnpm build:shared && pnpm --filter @jobcraft/api build && pnpm --filter @jobcraft/web build",
+    "lint": "pnpm --filter @jobcraft/web lint && pnpm typecheck",
     "typecheck": "pnpm build:shared && pnpm --filter @jobcraft/api typecheck && pnpm --filter @jobcraft/web typecheck",
     "dev:api": "pnpm --filter @jobcraft/api dev",
     "dev:web": "pnpm --filter @jobcraft/web dev"

@@ -1,12 +1,16 @@
 import { Controller, Get } from '@nestjs/common';
-import type { HealthResponse } from '@jobcraft/shared';
+import { resolveBrandConfig, type HealthResponse } from '@jobcraft/shared';
+import { getApiEntitlementMode } from '../common/entitlements';
 
 @Controller('health')
 export class HealthController {
   @Get()
   getHealth(): HealthResponse {
+    const brand = resolveBrandConfig(process.env);
     return {
       status: 'ok',
+      brandName: brand.productName,
+      entitlementMode: getApiEntitlementMode(),
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
       extractionModel:
         process.env.GEMINI_EXTRACTION_MODEL?.trim() || 'gemini-2.5-flash',

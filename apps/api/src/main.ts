@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { config } from 'dotenv';
 import { resolve } from 'path';
+import { resolveBrandConfig } from '@jobcraft/shared';
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
@@ -9,6 +10,7 @@ config({ path: resolve(process.cwd(), '../../.env') });
 config({ path: resolve(process.cwd(), '.env') });
 
 async function bootstrap(): Promise<void> {
+  const brand = resolveBrandConfig(process.env);
   const app = await NestFactory.create(AppModule);
   const corsOrigin = process.env.CORS_ORIGIN || 'http://localhost:3000';
 
@@ -27,10 +29,11 @@ async function bootstrap(): Promise<void> {
 
   const port = Number(process.env.API_PORT || 4000);
   await app.listen(port);
-  console.log(`JobCraft AI API running on http://localhost:${port}/api`);
+  console.log(`${brand.productName} API running on http://localhost:${port}/api`);
 }
 
 bootstrap().catch((err) => {
-  console.error('Failed to start JobCraft AI API:', err);
+  const brand = resolveBrandConfig(process.env);
+  console.error(`Failed to start ${brand.productName} API:`, err);
   process.exit(1);
 });

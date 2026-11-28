@@ -98,7 +98,9 @@ export class ApplicationsService {
     const safeTo = dto.to.replace(/[\r\n]/g, '').trim();
     const safeSubject = dto.subject.replace(/[\r\n]/g, '').trim();
     const boundary = `jobcraft_${randomUUID().replace(/-/g, '')}`;
-    const safeFilename = (dto.filename || 'tailored-resume.md').replace(/[^A-Za-z0-9._-]/g, '-');
+    const safeFilename = (dto.filename || 'tailored-resume.md')
+      .replace(/[^A-Za-z0-9._-]/g, '-')
+      .replace(/(?:\.(?:pdf|md))?$/i, '.md');
 
     const rawMime = dto.resumeMarkdown?.trim()
       ? [

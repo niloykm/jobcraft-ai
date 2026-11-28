@@ -2,6 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import {
   extractSkillsFromText,
   normalizeSkillName,
+  resolveBrandConfig,
   type CandidateProfile,
   type IngestProfileRequest,
   type IngestProfileResponse,
@@ -54,6 +55,10 @@ export class ProfileService {
 
   getProfile(): CandidateProfile | null {
     return this.storage.getProfile();
+  }
+
+  clearProfile(): void {
+    this.storage.clearProfile();
   }
 
   async parseUploadedFile(file: {
@@ -304,9 +309,15 @@ export class ProfileService {
   }
 
   private githubHeaders(): Record<string, string> {
+    const brand = resolveBrandConfig(process.env);
+    const slug =
+      brand.productName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'jobcraft-ats';
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github+json',
-      'User-Agent': 'jobcraft-ai',
+      'User-Agent': slug,
     };
     const token = process.env.GITHUB_TOKEN?.trim();
     if (token) headers.Authorization = `Bearer ${token}`;

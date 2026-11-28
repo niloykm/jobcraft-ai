@@ -3,6 +3,7 @@ import type {
   CandidateProfile,
   CreateGmailDraftRequest,
   CreateGmailDraftResponse,
+  EntitlementFeature,
   GenerateApplicationRequest,
   HealthResponse,
   IngestProfileRequest,
@@ -11,19 +12,34 @@ import type {
   ParsedJobPost,
   UpdateApplicationRequest,
 } from '@jobcraft/shared';
+import { brandConfig } from './brand';
+import { EntitlementError } from './entitlements';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '') || '';
 
-const PROFILE_KEY = 'jobcraft.profile';
-const JOBS_KEY = 'jobcraft.jobs';
-const APPS_KEY = 'jobcraft.applications';
-const ACTIVE_PACKET_KEY = 'jobcraft.active_packet_id';
+const PREFIX = brandConfig.storagePrefix;
+const PROFILE_KEY = `${PREFIX}.profile`;
+const JOBS_KEY = `${PREFIX}.jobs`;
+const APPS_KEY = `${PREFIX}.applications`;
+const ACTIVE_PACKET_KEY = `${PREFIX}.active_packet_id`;
+
+const LEGACY_KEYS: Record<string, string> = {
+  [PROFILE_KEY]: 'jobcraft.profile',
+  [JOBS_KEY]: 'jobcraft.jobs',
+  [APPS_KEY]: 'jobcraft.applications',
+};
 
 function readLocal<T>(key: string, fallback: T): T {
   if (typeof window === 'undefined') return fallback;
   try {
     const raw = window.localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
+    if (raw) return JSON.parse(raw) as T;
+    const legacyKey = LEGACY_KEYS[key];
+    if (legacyKey && legacyKey !== key) {
+      const legacyRaw = window.localStorage.getItem(legacyKey);
+      if (legacyRaw) return JSON.parse(legacyRaw) as T;
+    }
+    return fallback;
   } catch {
     return fallback;
   }
@@ -38,6 +54,54 @@ function writeLocal<T>(key: string, value: T): void {
   }
 }
 
+function removeLocal(key: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(key);
+    const legacyKey = LEGACY_KEYS[key];
+    if (legacyKey && legacyKey !== key) {
+      window.localStorage.removeItem(legacyKey);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+interface ApiErrorBody {
+  message?: string | string[];
+  code?: string;
+  feature?: EntitlementFeature;
+  upgradeUrl?: string;
+}
+
+async function parseErrorAndThrow(response: Response, fallbackPrefix: string): Promise<never> {
+  let message = `${fallbackPrefix} (${response.status})`;
+  let errBody: ApiErrorBody | null = null;
+  try {
+    errBody = (await response.json()) as ApiErrorBody;
+    if (Array.isArray(errBody.message)) {
+      message = errBody.message.join(', ');
+    } else if (typeof errBody.message === 'string' && errBody.message.trim()) {
+      message = errBody.message;
+    }
+  } catch {
+    // keep fallback message
+  }
+
+  if (
+    (response.status === 401 || response.status === 402 || response.status === 403) &&
+    (errBody?.code === 'AUTH_REQUIRED' || errBody?.code === 'ENTITLEMENT_REQUIRED')
+  ) {
+    throw new EntitlementError(message, {
+      code: errBody.code,
+      feature: errBody.feature,
+      upgradeUrl: errBody.upgradeUrl,
+    });
+  }
+
+  throw new Error(message);
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
@@ -49,18 +113,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   });
 
   if (!response.ok) {
-    let message = `Request failed (${response.status})`;
-    try {
-      const errBody = (await response.json()) as { message?: string | string[] };
-      if (Array.isArray(errBody.message)) {
-        message = errBody.message.join(', ');
-      } else if (typeof errBody.message === 'string') {
-        message = errBody.message;
-      }
-    } catch {
-      // keep fallback message
-    }
-    throw new Error(message);
+    return parseErrorAndThrow(response, 'Request failed');
   }
 
   return (await response.json()) as T;
@@ -83,6 +136,17 @@ export async function fetchProfile(): Promise<CandidateProfile | null> {
   return readLocal<CandidateProfile | null>(PROFILE_KEY, null);
 }
 
+export async function clearProfile(): Promise<void> {
+  removeLocal(PROFILE_KEY);
+  try {
+    await requestJson<{ cleared: boolean }>('/api/profile', {
+      method: 'DELETE',
+    });
+  } catch {
+    // ignore if cold serverless instance
+  }
+}
+
 export interface ParsedResumeFileResponse {
   filename: string;
   text: string;
@@ -103,18 +167,7 @@ export async function parseResumeFile(
   });
 
   if (!response.ok) {
-    let message = `Unable to extract file (${response.status})`;
-    try {
-      const errBody = (await response.json()) as { message?: string | string[] };
-      if (Array.isArray(errBody.message)) {
-        message = errBody.message.join(', ');
-      } else if (typeof errBody.message === 'string') {
-        message = errBody.message;
-      }
-    } catch {
-      // keep fallback message
-    }
-    throw new Error(message);
+    return parseErrorAndThrow(response, 'Unable to extract file');
   }
 
   return (await response.json()) as ParsedResumeFileResponse;
@@ -307,7 +360,10 @@ export function saveActivePacketId(id: string): void {
 
 export function readActivePacketId(): string | null {
   if (typeof window === 'undefined') return null;
-  return window.sessionStorage.getItem(ACTIVE_PACKET_KEY);
+  return (
+    window.sessionStorage.getItem(ACTIVE_PACKET_KEY) ??
+    window.sessionStorage.getItem('jobcraft.active_packet_id')
+  );
 }
 
 export function downloadTextFile(filename: string, content: string): void {

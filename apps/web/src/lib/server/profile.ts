@@ -1,6 +1,7 @@
 import {
   extractSkillsFromText,
   normalizeSkillName,
+  resolveBrandConfig,
   type CandidateProfile,
   type IngestProfileRequest,
   type IngestProfileResponse,
@@ -48,9 +49,14 @@ interface ParsedResume {
 }
 
 function githubHeaders(): Record<string, string> {
+  const brand = resolveBrandConfig(process.env);
+  const slug = brand.productName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'jobcraft-ats';
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'jobcraft-ai',
+    'User-Agent': slug,
   };
   const token = process.env.GITHUB_TOKEN?.trim();
   if (token) headers.Authorization = `Bearer ${token}`;

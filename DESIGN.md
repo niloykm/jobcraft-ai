@@ -1,10 +1,10 @@
-# JobCraft AI — Design System & Engineering Standards
+# JobCraft ATS — Design System & Engineering Standards
 
-Adapted from `~/.gemini/GEMINI.md` for a high-clarity job-post intake, ATS alignment audit, and application-packet workspace.
+White-label-ready design system adapted from `~/.gemini/GEMINI.md` for a high-clarity job-post intake, ATS alignment audit, and application-packet studio.
 
 ## 1. Domain Classification
-- **Domain:** Job-post parsing (LinkedIn/Facebook/web/pasted text), ATS keyword alignment, and application packet studio.
-- **Posture:** Structured technical workbench — neutral slate-paper surfaces, crisp borders, high-contrast cobalt-ink primary actions, and scannable `tabular-nums` alignment metrics.
+- **Domain:** Job-post parsing (pasted descriptions, LinkedIn/Facebook/web URLs), ATS keyword alignment, and application packet studio.
+- **Posture:** Structured technical workbench — neutral slate-paper surfaces, crisp borders, high-contrast cobalt-ink primary actions (customizable via `NEXT_PUBLIC_BRAND_ACCENT`), and scannable `tabular-nums` alignment metrics.
 
 ## 2. 60-30-10 Color Palette (WCAG AA >= 4.5:1)
 - **60% Dominant Surfaces:**
@@ -18,11 +18,11 @@ Adapted from `~/.gemini/GEMINI.md` for a high-clarity job-post intake, ATS align
   - `--text-secondary`: `#374151`
   - `--text-muted`: `#4B5563`
 - **10% Single Primary Accent + Semantic Tokens:**
-  - `--accent-primary`: `#1D4ED8` (cobalt-ink)
+  - `--accent-primary`: `#1D4ED8` (default cobalt-ink; overridable via `NEXT_PUBLIC_BRAND_ACCENT`)
   - `--accent-hover`: `#1E40AF`
   - `--accent-soft`: `#EFF6FF`
   - `--success`: `#15803D` / `--success-bg`: `#ECFDF5`
-  - `--warning`: `#B45309` / `--warning-bg`: `#FFFBEB`
+  - `--warning`: `#92400E` / `--warning-bg`: `#FFFBEB`
   - `--danger`: `#B91C1C` / `--danger-bg`: `#FEF2F2`
 
 ## 3. Typography, Spacing & Motion
@@ -31,5 +31,5 @@ Adapted from `~/.gemini/GEMINI.md` for a high-clarity job-post intake, ATS align
 - **Motion Stack:** `<MotionConfig reducedMotion="user">` + `@media (prefers-reduced-motion: reduce)`, `app/template.tsx` keyed by `usePathname()`, `ScrollProgress` (`useScroll` + `useSpring`), `Reveal` (`viewport={{ once: true, amount: "some" }}`), `SegmentedTabs` (`layoutId`, `stiffness: 400, damping: 31`), and smooth `240ms` `Accordion` disclosures.
 
 ## 4. Anti-Slop Rules & Verification
-- Zero purple/blue mesh gradients, glowing neon borders, floating blobs, emojis in headings/buttons, `"Lorem ipsum"`, fake personas, or fabricated resume facts.
-- Browser verification mandatory at `1440x900` and `390x844` with zero console/hydration errors and zero horizontal overflow.
+- Zero purple/blue mesh gradients, glowing neon borders, floating blobs, emojis in headings/buttons, `"Lorem ipsum"`, or fabricated resume facts.
+- Browser verification mandatory at `1440x900` and `390x844` with zero console/hydration errors and zero horizontal overflow (`scrollWidth <= clientWidth`).

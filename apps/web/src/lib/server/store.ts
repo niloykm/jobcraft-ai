@@ -12,7 +12,8 @@ interface StoreData {
   applications: ApplicationPacket[];
 }
 
-const STORE_PATH = '/tmp/jobcraft-ai-store.json';
+const STORE_PATH =
+  process.env.STORE_FILE_PATH?.trim() || '/tmp/jobcraft-ats-store.json';
 
 let memoryStore: StoreData = {
   profile: null,
@@ -55,6 +56,11 @@ export function saveStoredProfile(profile: CandidateProfile): CandidateProfile {
   const store = readStore();
   writeStore({ ...store, profile });
   return profile;
+}
+
+export function clearStoredProfile(): void {
+  const store = readStore();
+  writeStore({ ...store, profile: null });
 }
 
 export function getStoredJobs(): ParsedJobPost[] {

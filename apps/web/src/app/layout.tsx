@@ -1,9 +1,10 @@
 import type { Metadata } from 'next';
 import { JetBrains_Mono, Plus_Jakarta_Sans } from 'next/font/google';
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { AppShell } from '@/components/AppShell';
 import { MotionProvider } from '@/components/motion/MotionProvider';
 import { ScrollProgress } from '@/components/motion/ScrollProgress';
+import { brandConfig } from '@/lib/brand';
 import './globals.css';
 
 const plusJakartaSans = Plus_Jakarta_Sans({
@@ -19,15 +20,22 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'JobCraft AI — Job Intake, ATS Alignment & Application Kit',
-  description:
-    'Intake pasted job descriptions, LinkedIn posts, and Facebook hiring posts; audit ATS alignment honestly against your resume and GitHub; and generate tailored application packets.',
+  title: {
+    default: `${brandConfig.productName} — Job Intake, ATS Alignment & Application Kit`,
+    template: `%s | ${brandConfig.productName}`,
+  },
+  description: brandConfig.description,
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
+  const htmlStyle = brandConfig.accentColor
+    ? ({ '--accent-primary': brandConfig.accentColor } as CSSProperties)
+    : undefined;
+
   return (
     <html
       lang="en"
+      style={htmlStyle}
       className={`${plusJakartaSans.variable} ${jetbrainsMono.variable}`}
     >
       <body>

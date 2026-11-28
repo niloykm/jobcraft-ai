@@ -5,11 +5,15 @@ import type {
 } from '@jobcraft/shared';
 import { NextResponse } from 'next/server';
 import { buildAtsResumePdfBytes } from '@/lib/pdf';
+import { enforceEntitlement } from '@/lib/server/entitlements';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
+  const denied = await enforceEntitlement(req, 'gmail_draft');
+  if (denied) return denied;
+
   try {
     const dto = (await req.json()) as CreateGmailDraftRequest;
     const clientId = process.env.GMAIL_CLIENT_ID?.trim();

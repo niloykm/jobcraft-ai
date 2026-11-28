@@ -71,6 +71,12 @@ export class StorageService {
     return profile;
   }
 
+  clearProfile(): void {
+    const store = this.readStore();
+    store.profile = null;
+    this.writeStore(store);
+  }
+
   getJobs(): ParsedJobPost[] {
     return this.readStore().jobs;
   }

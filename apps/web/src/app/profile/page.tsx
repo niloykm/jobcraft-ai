@@ -13,25 +13,66 @@ import {
   Github,
   GraduationCap,
   Loader2,
+  ShieldCheck,
+  Sparkles,
   Star,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { EntitlementNotice } from '@/components/EntitlementNotice';
 import { Accordion } from '@/components/motion/Accordion';
 import { Reveal } from '@/components/motion/Reveal';
 import { SegmentedTabs } from '@/components/motion/SegmentedTabs';
-import { fetchProfile, ingestProfile, parseResumeFile } from '@/lib/api';
+import {
+  clearProfile,
+  fetchProfile,
+  ingestProfile,
+  parseResumeFile,
+} from '@/lib/api';
+import { safeHttpHref } from '@/lib/brand';
+import { isEntitlementError, type EntitlementError } from '@/lib/entitlements';
 
 type EvidenceTab = 'projects' | 'experience' | 'education';
+
+const SAMPLE_RESUME_TEXT = `Priya Nair
+priya.nair@devmail.org | Bengaluru, India
+
+## Summary
+Full-stack TypeScript engineer building production web applications, type-safe REST APIs, and accessible interfaces with React, Next.js, NestJS, and PostgreSQL.
+
+## Experience
+Senior Full-Stack Engineer — Northstar Ledger | 2022–Present | Remote
+- Architected customer onboarding and workflow dashboards in Next.js App Router, React, and TypeScript.
+- Designed modular NestJS REST APIs backed by PostgreSQL, Prisma, and Redis caching.
+- Standardized Tailwind CSS UI primitives with WCAG AA contrast and keyboard accessibility.
+
+Software Engineer — CloudWeave Systems | 2020–2022 | Bengaluru
+- Maintained Node.js microservices, automated integration tests with Vitest, and GitHub Actions CI/CD pipelines.
+
+## Projects
+### DispatchBoard | TypeScript, Next.js, PostgreSQL, Tailwind CSS
+- Built a multi-tenant operations queue with real-time filtering, audit logs, and role-based exports.
+
+### SchemaGuard | TypeScript, Node.js, REST API, Docker
+- Authored OpenAPI contract validators and containerized automated test runners.
+
+## Technical Skills
+TypeScript, JavaScript, React, Next.js, Node.js, NestJS, PostgreSQL, Prisma, Tailwind CSS, REST API, Docker, CI/CD, Git, Vitest
+
+## Education
+B.Tech in Computer Science | National Institute of Technology | 2016–2020`;
 
 export default function CandidateProfilePage() {
   const [profile, setProfile] = useState<CandidateProfile | null>(null);
   const [loadingProfile, setLoadingProfile] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
   const [parsingFile, setParsingFile] = useState(false);
 
-  const [githubUsername, setGithubUsername] = useState('niloykm');
+  const [githubUsername, setGithubUsername] = useState('');
   const [repoUrlsText, setRepoUrlsText] = useState('');
   const [resumeText, setResumeText] = useState('');
   const [fullNameOverride, setFullNameOverride] = useState('');
@@ -39,6 +80,9 @@ export default function CandidateProfilePage() {
 
   const [warnings, setWarnings] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [entitlementError, setEntitlementError] = useState<EntitlementError | null>(
+    null
+  );
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<EvidenceTab>('projects');
 
@@ -54,7 +98,7 @@ export default function CandidateProfilePage() {
         }
       })
       .catch(() => {
-        // ignore startup check
+        // ignore initial fetch failure when offline
       })
       .finally(() => {
         if (active) setLoadingProfile(false);
@@ -64,8 +108,12 @@ export default function CandidateProfilePage() {
     };
   }, []);
 
-  async function runIngest(overrideUsername?: string) {
+  async function runIngest(overrides?: {
+    githubUsername?: string;
+    resumeText?: string;
+  }) {
     setError(null);
+    setEntitlementError(null);
     setStatusMessage(null);
     setWarnings([]);
     setSubmitting(true);
@@ -76,9 +124,16 @@ export default function CandidateProfilePage() {
         .map((line) => line.trim())
         .filter(Boolean);
 
+      const effectiveGithub =
+        overrides?.githubUsername !== undefined
+          ? overrides.githubUsername
+          : githubUsername;
+      const effectiveResume =
+        overrides?.resumeText !== undefined ? overrides.resumeText : resumeText;
+
       const response = await ingestProfile({
-        githubUsername: (overrideUsername ?? githubUsername).trim() || undefined,
-        resumeText: resumeText.trim() || undefined,
+        githubUsername: effectiveGithub.trim() || undefined,
+        resumeText: effectiveResume.trim() || undefined,
         repoUrls: repoUrls.length > 0 ? repoUrls : undefined,
         fullName: fullNameOverride.trim() || undefined,
         email: emailOverride.trim() || undefined,
@@ -86,11 +141,16 @@ export default function CandidateProfilePage() {
 
       setProfile(response.profile);
       setWarnings(response.warnings);
+      setConfirmClear(false);
       setStatusMessage(
         `Ingested ${response.profile.skills.length} verified skills and ${response.profile.projects.length} projects.`
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to ingest profile');
+      if (isEntitlementError(err)) {
+        setEntitlementError(err);
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to ingest profile');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -101,12 +161,48 @@ export default function CandidateProfilePage() {
     void runIngest();
   }
 
+  function handleLoadSampleResume() {
+    setGithubUsername('');
+    setRepoUrlsText('');
+    setFullNameOverride('');
+    setEmailOverride('');
+    setResumeText(SAMPLE_RESUME_TEXT);
+    void runIngest({
+      githubUsername: '',
+      resumeText: SAMPLE_RESUME_TEXT,
+    });
+  }
+
+  async function handleClearProfile() {
+    setClearing(true);
+    setError(null);
+    setEntitlementError(null);
+    setStatusMessage(null);
+    setWarnings([]);
+    try {
+      await clearProfile();
+      setProfile(null);
+      setConfirmClear(false);
+      setGithubUsername('');
+      setRepoUrlsText('');
+      setResumeText('');
+      setFullNameOverride('');
+      setEmailOverride('');
+      setStatusMessage('Cleared candidate profile from active workspace.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to clear profile');
+    } finally {
+      setClearing(false);
+    }
+  }
+
   async function handleFileUpload(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
 
     setError(null);
+    setEntitlementError(null);
     setStatusMessage(null);
     setParsingFile(true);
 
@@ -120,15 +216,21 @@ export default function CandidateProfilePage() {
         `Extracted ${parsed.charCount.toLocaleString()} characters from "${parsed.filename}"${pageLabel}. Click Ingest Evidence to parse.`
       );
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to extract text from the uploaded file.'
-      );
+      if (isEntitlementError(err)) {
+        setEntitlementError(err);
+      } else {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to extract text from the uploaded file.'
+        );
+      }
     } finally {
       setParsingFile(false);
     }
   }
+
+  const safeGithubProfileHref = safeHttpHref(profile?.githubUrl);
 
   return (
     <div className="space-y-8">
@@ -141,7 +243,7 @@ export default function CandidateProfilePage() {
             Resume &amp; GitHub Verification Store
           </h1>
           <p className="text-sm text-[var(--text-secondary)]">
-            Ground every tailored resume, cover letter, and email draft in your real resume history and public GitHub repositories.
+            Ground every tailored resume, cover letter, and email draft in your verified resume history and public GitHub repositories.
           </p>
         </div>
 
@@ -149,14 +251,11 @@ export default function CandidateProfilePage() {
           <button
             type="button"
             disabled={submitting}
-            onClick={() => {
-              setGithubUsername('niloykm');
-              void runIngest('niloykm');
-            }}
-            className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
+            onClick={handleLoadSampleResume}
+            className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)] disabled:opacity-60"
           >
-            <Github className="h-4 w-4 text-[var(--accent-primary)]" />
-            <span>Load niloykm GitHub</span>
+            <Sparkles className="h-4 w-4 text-[var(--accent-primary)]" />
+            <span>Load Sample Resume</span>
           </button>
 
           {profile && (
@@ -170,6 +269,18 @@ export default function CandidateProfilePage() {
           )}
         </div>
       </section>
+
+      <div className="flex items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-secondary)]">
+        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--success)]" />
+        <p>
+          <strong className="text-[var(--text-primary)]">
+            Strict Grounding Guarantee:
+          </strong>{' '}
+          Tailored outputs only cite skills, employers, projects, and metrics parsed from your uploaded resume or public GitHub repositories. Unverified job requirements are listed as gaps rather than fabricated.
+        </p>
+      </div>
+
+      {entitlementError && <EntitlementNotice error={entitlementError} />}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <Reveal className="lg:col-span-5">
@@ -191,7 +302,7 @@ export default function CandidateProfilePage() {
                 htmlFor="profile-github"
                 className="block text-sm font-medium text-[var(--text-primary)]"
               >
-                GitHub Username or URL
+                GitHub Username or URL (optional)
               </label>
               <div className="relative">
                 <Github className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -200,8 +311,8 @@ export default function CandidateProfilePage() {
                   type="text"
                   value={githubUsername}
                   onChange={(e) => setGithubUsername(e.target.value)}
-                  placeholder="niloykm"
-                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-2 pr-3 pl-9 text-sm text-[var(--text-primary)]"
+                  placeholder="octocat or https://github.com/username"
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-2 pr-3 pl-9 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                 />
               </div>
             </div>
@@ -236,7 +347,7 @@ export default function CandidateProfilePage() {
                 value={resumeText}
                 onChange={(e) => setResumeText(e.target.value)}
                 placeholder="Paste your resume text or upload a .pdf, .tex, .md, or .txt file..."
-                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 font-mono text-xs leading-relaxed text-[var(--text-primary)]"
+                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 font-mono text-xs leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
               />
             </div>
 
@@ -252,8 +363,8 @@ export default function CandidateProfilePage() {
                 rows={2}
                 value={repoUrlsText}
                 onChange={(e) => setRepoUrlsText(e.target.value)}
-                placeholder="https://github.com/niloykm/NexusOps"
-                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 font-mono text-xs text-[var(--text-primary)]"
+                placeholder="https://github.com/owner/repository"
+                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
               />
             </div>
 
@@ -325,8 +436,16 @@ export default function CandidateProfilePage() {
 
         <div className="min-w-0 lg:col-span-7">
           {loadingProfile ? (
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 text-center text-sm text-[var(--text-muted)]">
-              Loading stored candidate evidence...
+            <div
+              aria-label="Loading stored candidate evidence"
+              className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6"
+            >
+              <div className="flex items-center justify-between gap-4">
+                <div className="h-6 w-48 animate-pulse rounded bg-[var(--bg-subtle)]" />
+                <div className="h-10 w-44 animate-pulse rounded bg-[var(--bg-subtle)]" />
+              </div>
+              <div className="h-16 animate-pulse rounded-lg bg-[var(--bg-subtle)]" />
+              <div className="h-32 animate-pulse rounded-lg bg-[var(--bg-subtle)]" />
             </div>
           ) : !profile ? (
             <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-8">
@@ -334,7 +453,7 @@ export default function CandidateProfilePage() {
                 No Verified Profile Loaded Yet
               </h2>
               <p className="mt-2 text-sm text-[var(--text-secondary)]">
-                Click &ldquo;Load niloykm GitHub&rdquo; or paste your resume on the left to build your verified evidence graph.
+                Upload or paste your resume on the left, enter a public GitHub username, or click &ldquo;Load Sample Resume&rdquo; to preview grounded ATS scoring.
               </p>
             </div>
           ) : (
@@ -349,9 +468,9 @@ export default function CandidateProfilePage() {
                       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-secondary)]">
                         {profile.email && <span>{profile.email}</span>}
                         {profile.location && <span>{profile.location}</span>}
-                        {profile.githubUrl && (
+                        {safeGithubProfileHref && profile.githubUsername && (
                           <a
-                            href={profile.githubUrl}
+                            href={safeGithubProfileHref}
                             target="_blank"
                             rel="noreferrer"
                             className="inline-flex items-center gap-1 font-medium text-[var(--accent-primary)] hover:underline"
@@ -364,25 +483,57 @@ export default function CandidateProfilePage() {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2 text-center">
-                      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5">
-                        <div className="tabular-nums font-mono text-base font-bold">
-                          {profile.skills.length}
+                    <div className="flex flex-col items-stretch gap-2 sm:items-end">
+                      <div className="grid grid-cols-3 gap-2 text-center">
+                        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5">
+                          <div className="tabular-nums font-mono text-base font-bold">
+                            {profile.skills.length}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-muted)]">Skills</div>
                         </div>
-                        <div className="text-[11px] text-[var(--text-muted)]">Skills</div>
-                      </div>
-                      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5">
-                        <div className="tabular-nums font-mono text-base font-bold">
-                          {profile.projects.length}
+                        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5">
+                          <div className="tabular-nums font-mono text-base font-bold">
+                            {profile.projects.length}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-muted)]">Projects</div>
                         </div>
-                        <div className="text-[11px] text-[var(--text-muted)]">Projects</div>
-                      </div>
-                      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5">
-                        <div className="tabular-nums font-mono text-base font-bold">
-                          {profile.experiences.length}
+                        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5">
+                          <div className="tabular-nums font-mono text-base font-bold">
+                            {profile.experiences.length}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-muted)]">Roles</div>
                         </div>
-                        <div className="text-[11px] text-[var(--text-muted)]">Roles</div>
                       </div>
+
+                      {!confirmClear ? (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClear(true)}
+                          className="inline-flex items-center justify-center gap-1 self-end rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-medium text-[var(--text-muted)] hover:border-[var(--danger)]/40 hover:text-[var(--danger)]"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          <span>Clear Profile</span>
+                        </button>
+                      ) : (
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            disabled={clearing}
+                            onClick={() => void handleClearProfile()}
+                            className="inline-flex items-center gap-1 rounded-md bg-[var(--danger)] px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-60"
+                          >
+                            {clearing ? 'Clearing...' : 'Confirm Clear'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={clearing}
+                            onClick={() => setConfirmClear(false)}
+                            className="inline-flex items-center rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)]"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -439,8 +590,12 @@ export default function CandidateProfilePage() {
                   className="space-y-3"
                 >
                   {activeTab === 'projects' &&
-                    profile.projects.map((proj) => (
-                      <ProjectCard key={proj.id} project={proj} />
+                    (profile.projects.length === 0 ? (
+                      <EmptyBox text="No projects parsed yet. Add a Projects section in your resume or link a public GitHub username." />
+                    ) : (
+                      profile.projects.map((proj) => (
+                        <ProjectCard key={proj.id} project={proj} />
+                      ))
                     ))}
 
                   {activeTab === 'experience' &&
@@ -504,6 +659,7 @@ export default function CandidateProfilePage() {
 }
 
 function ProjectCard({ project }: { project: VerifiedProject }) {
+  const safeRepoHref = safeHttpHref(project.url);
   return (
     <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -523,9 +679,9 @@ function ProjectCard({ project }: { project: VerifiedProject }) {
               {project.stars}
             </span>
           )}
-          {project.url && (
+          {safeRepoHref && (
             <a
-              href={project.url}
+              href={safeRepoHref}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-1 font-medium text-[var(--accent-primary)] hover:underline"

@@ -4,19 +4,27 @@ import type { ApplicationPacket, ParsedJobPost } from '@jobcraft/shared';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertCircle,
+  Briefcase,
   Check,
   Copy,
   Download,
   Edit3,
   ExternalLink,
+  FileArchive,
+  FolderGit2,
   Loader2,
   Mail,
+  RotateCcw,
   Save,
+  Search,
   Send,
+  Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { EntitlementNotice } from '@/components/EntitlementNotice';
 import { Accordion } from '@/components/motion/Accordion';
 import { Reveal } from '@/components/motion/Reveal';
 import { SegmentedTabs } from '@/components/motion/SegmentedTabs';
@@ -32,20 +40,106 @@ import {
   saveActivePacketId,
   updateApplication,
 } from '@/lib/api';
+import { formatShortTimestamp, safeHttpHref } from '@/lib/brand';
+import { isEntitlementError, type EntitlementError } from '@/lib/entitlements';
 import { downloadAtsResumePdf } from '@/lib/pdf';
 
 type KitTab = 'resume' | 'pitch' | 'email' | 'checklist';
 type ResumeFormat = 'markdown' | 'text' | 'latex';
 
+function slugifyCompany(company: string): string {
+  return (
+    company
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'application'
+  );
+}
+
+function buildFullPacketBundle(
+  packet: ApplicationPacket,
+  drafts: {
+    markdown: string;
+    coverLetter: string;
+    shortPitch: string;
+    emailRecipient: string;
+    emailSubject: string;
+    emailBody: string;
+  }
+): string {
+  const lines: string[] = [
+    `# Application Packet: ${packet.jobTitle} — ${packet.company}`,
+    '',
+    `- **Location:** ${packet.location}`,
+    `- **Work Mode:** ${packet.workMode}`,
+    `- **Updated:** ${packet.updatedAt}`,
+    `- **Fit Score:** ${packet.ats.fitScore}%`,
+    `- **ATS Readiness:** ${packet.ats.atsReadinessScore}%`,
+    packet.sourceUrl ? `- **Source URL:** ${packet.sourceUrl}` : '',
+    '',
+    '## ATS Match Breakdown',
+    `- **Matched Skills (${packet.ats.matchedSkills.length}):** ${
+      packet.ats.matchedSkills.join(', ') || 'None'
+    }`,
+    `- **Adjacent Skills (${packet.ats.adjacentSkills.length}):** ${
+      packet.ats.adjacentSkills.join(', ') || 'None'
+    }`,
+    `- **Missing Required Skills (${packet.ats.missingRequiredSkills.length}):** ${
+      packet.ats.missingRequiredSkills.join(', ') || 'None'
+    }`,
+    `- **Missing Nice-to-Have Skills (${packet.ats.missingNiceToHaveSkills.length}):** ${
+      packet.ats.missingNiceToHaveSkills.join(', ') || 'None'
+    }`,
+    '',
+    '---',
+    '',
+    '## Tailored ATS Resume (Markdown)',
+    '',
+    drafts.markdown.trim(),
+    '',
+    '---',
+    '',
+    '## Portal Cover Letter',
+    '',
+    drafts.coverLetter.trim(),
+    '',
+    '## Recruiter / DM Pitch',
+    '',
+    drafts.shortPitch.trim(),
+    '',
+    '## Application Email Draft',
+    '',
+    drafts.emailRecipient ? `**To:** ${drafts.emailRecipient}` : '',
+    `**Subject:** ${drafts.emailSubject.trim()}`,
+    '',
+    drafts.emailBody.trim(),
+    '',
+  ];
+
+  if (packet.promptChecklist.length > 0) {
+    lines.push('---', '', '## Prompt Checklist', '');
+    for (const item of packet.promptChecklist) {
+      lines.push(`### ${item.prompt}`, '', item.answer, '');
+    }
+  }
+
+  return lines.filter((line, idx, arr) => line !== '' || arr[idx - 1] !== '').join('\n') + '\n';
+}
+
 export default function ApplicationStudioPage() {
   const [packets, setPackets] = useState<ApplicationPacket[]>([]);
   const [jobs, setJobs] = useState<ParsedJobPost[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [generatingJobId, setGeneratingJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [entitlementError, setEntitlementError] = useState<EntitlementError | null>(
+    null
+  );
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
   const [kitTab, setKitTab] = useState<KitTab>('resume');
@@ -101,12 +195,52 @@ export default function ApplicationStudioPage() {
     setDraftEmailBody(activePacket.emailBody);
     setEditingMarkdown(false);
     setGmailDraftLink(null);
+    setConfirmDeleteId(null);
   }, [activePacket]);
+
+  const filteredPackets = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return packets;
+    return packets.filter(
+      (pkt) =>
+        pkt.jobTitle.toLowerCase().includes(q) ||
+        pkt.company.toLowerCase().includes(q) ||
+        pkt.location.toLowerCase().includes(q)
+    );
+  }, [packets, searchQuery]);
+
+  const jobsWithoutPacket = useMemo(() => {
+    const packetJobIds = new Set(packets.map((p) => p.jobId));
+    return jobs.filter((job) => Boolean(job.rawText) && !packetJobIds.has(job.id));
+  }, [jobs, packets]);
+
+  const hasUnsavedChanges = Boolean(
+    activePacket &&
+      (draftMarkdown !== activePacket.tailoredMarkdown ||
+        draftCoverLetter !== activePacket.coverLetter ||
+        draftShortPitch !== activePacket.shortPitch ||
+        draftEmailRecipient.trim() !== (activePacket.applicationEmail || '') ||
+        draftEmailSubject !== activePacket.emailSubject ||
+        draftEmailBody !== activePacket.emailBody)
+  );
+
+  function handleDiscardEdits() {
+    if (!activePacket) return;
+    setDraftMarkdown(activePacket.tailoredMarkdown);
+    setDraftCoverLetter(activePacket.coverLetter);
+    setDraftShortPitch(activePacket.shortPitch);
+    setDraftEmailRecipient(activePacket.applicationEmail || '');
+    setDraftEmailSubject(activePacket.emailSubject);
+    setDraftEmailBody(activePacket.emailBody);
+    setEditingMarkdown(false);
+    setSaveNotice(null);
+  }
 
   async function handleSaveEdits() {
     if (!activePacket) return;
     setSaving(true);
     setError(null);
+    setEntitlementError(null);
     setSaveNotice(null);
     try {
       const updated = await updateApplication(activePacket.id, {
@@ -124,20 +258,30 @@ export default function ApplicationStudioPage() {
       setSaveNotice('Saved packet edits.');
       setTimeout(() => setSaveNotice(null), 2200);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save edits');
+      if (isEntitlementError(err)) {
+        setEntitlementError(err);
+      } else {
+        setError(err instanceof Error ? err.message : 'Unable to save edits');
+      }
     } finally {
       setSaving(false);
     }
   }
 
   async function handleDeletePacket(id: string) {
+    setError(null);
     try {
       await deleteApplication(id);
       setPackets((prev) => {
         const next = prev.filter((item) => item.id !== id);
-        if (selectedId === id) setSelectedId(next[0]?.id ?? null);
+        if (selectedId === id) {
+          const nextId = next[0]?.id ?? null;
+          setSelectedId(nextId);
+          if (nextId) saveActivePacketId(nextId);
+        }
         return next;
       });
+      setConfirmDeleteId(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to delete packet');
     }
@@ -146,29 +290,62 @@ export default function ApplicationStudioPage() {
   async function handleQuickGenerate(job: ParsedJobPost) {
     setGeneratingJobId(job.id);
     setError(null);
+    setEntitlementError(null);
     try {
       const packet = await generateApplication({ jobId: job.id, job });
       setPackets((prev) => [packet, ...prev.filter((p) => p.id !== packet.id)]);
       setSelectedId(packet.id);
       saveActivePacketId(packet.id);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Load your Candidate Grounding profile before generating a packet.'
-      );
+      if (isEntitlementError(err)) {
+        setEntitlementError(err);
+      } else {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Load your Candidate Grounding profile before generating a packet.'
+        );
+      }
     } finally {
       setGeneratingJobId(null);
     }
   }
 
   async function copyValue(key: string, value: string) {
+    setError(null);
     try {
-      await navigator.clipboard.writeText(value);
+      let copied = false;
+      if (navigator.clipboard?.writeText) {
+        try {
+          await Promise.race([
+            navigator.clipboard.writeText(value),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('Clipboard timeout')), 400)
+            ),
+          ]);
+          copied = true;
+        } catch {
+          copied = false;
+        }
+      }
+      if (!copied) {
+        const area = document.createElement('textarea');
+        area.value = value;
+        area.setAttribute('readonly', 'true');
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        copied = document.execCommand('copy');
+        area.remove();
+      }
+      if (!copied) throw new Error('Clipboard write denied');
       setCopiedKey(key);
       setTimeout(() => setCopiedKey(null), 1800);
     } catch {
-      // clipboard blocked
+      setError(
+        'Clipboard access was blocked by the browser. Select the text manually or use the download export button.'
+      );
     }
   }
 
@@ -183,6 +360,10 @@ export default function ApplicationStudioPage() {
   const activeExt =
     resumeFormat === 'markdown' ? 'md' : resumeFormat === 'text' ? 'txt' : 'tex';
 
+  const safeSourceHref = safeHttpHref(
+    activePacket?.sourceUrl || activePacket?.applicationLink
+  );
+
   return (
     <div className="space-y-6">
       <section className="flex flex-col gap-3 border-b border-[var(--border-subtle)] pb-6 sm:flex-row sm:items-end sm:justify-between">
@@ -194,7 +375,7 @@ export default function ApplicationStudioPage() {
             Tailored Resume, Cover Letter &amp; Outreach Studio
           </h1>
           <p className="text-sm text-[var(--text-secondary)]">
-            Edit, copy, or export single-column ATS resumes alongside tailored portal cover letters, LinkedIn/Facebook DM pitches, email drafts, and prompt checklists.
+            Edit, copy, or export single-column ATS resumes alongside tailored portal cover letters, recruiter DM pitches, email drafts, and prompt checklists.
           </p>
         </div>
 
@@ -205,6 +386,8 @@ export default function ApplicationStudioPage() {
           New Job Intake
         </Link>
       </section>
+
+      {entitlementError && <EntitlementNotice error={entitlementError} />}
 
       {error && (
         <div
@@ -224,18 +407,52 @@ export default function ApplicationStudioPage() {
       )}
 
       {loading ? (
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 text-center text-sm text-[var(--text-muted)]">
-          Loading saved application packets...
+        <div
+          aria-label="Loading saved application packets"
+          className="grid grid-cols-1 gap-6 lg:grid-cols-12"
+        >
+          <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 lg:col-span-4">
+            <div className="h-4 w-32 animate-pulse rounded bg-[var(--bg-subtle)]" />
+            <div className="h-9 animate-pulse rounded-lg bg-[var(--bg-subtle)]" />
+            <div className="h-20 animate-pulse rounded-lg bg-[var(--bg-subtle)]" />
+            <div className="h-20 animate-pulse rounded-lg bg-[var(--bg-subtle)]" />
+          </div>
+          <div className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 lg:col-span-8">
+            <div className="h-6 w-2/3 animate-pulse rounded bg-[var(--bg-subtle)]" />
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="h-16 animate-pulse rounded-lg bg-[var(--bg-subtle)]" />
+              <div className="h-16 animate-pulse rounded-lg bg-[var(--bg-subtle)]" />
+              <div className="h-16 animate-pulse rounded-lg bg-[var(--bg-subtle)]" />
+              <div className="h-16 animate-pulse rounded-lg bg-[var(--bg-subtle)]" />
+            </div>
+            <div className="h-64 animate-pulse rounded-lg bg-[var(--bg-subtle)]" />
+          </div>
         </div>
       ) : !activePacket ? (
-        <div className="space-y-4 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-8">
-          <div>
+        <div className="space-y-5 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-8">
+          <div className="space-y-2">
             <h2 className="text-base font-semibold text-[var(--text-primary)]">
               No Application Packets Generated Yet
             </h2>
-            <p className="mt-1 text-sm text-[var(--text-secondary)]">
-              Parse a job post on the Job Intake page (and ensure your resume or GitHub profile is loaded on Candidate Grounding), then generate a packet.
+            <p className="text-sm text-[var(--text-secondary)]">
+              Ensure your candidate evidence is ingested on Candidate Grounding, parse a job post on Job Intake, and generate an application-ready packet.
             </p>
+            <div className="flex flex-wrap items-center gap-2 pt-2">
+              <Link
+                href="/profile"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
+              >
+                <FolderGit2 className="h-3.5 w-3.5" />
+                <span>Candidate Grounding</span>
+              </Link>
+              <Link
+                href="/"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)]"
+              >
+                <Briefcase className="h-3.5 w-3.5" />
+                <span>Job Intake</span>
+              </Link>
+            </div>
           </div>
 
           {jobs.length > 0 && (
@@ -267,78 +484,238 @@ export default function ApplicationStudioPage() {
       ) : (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <aside className="space-y-3 lg:col-span-4">
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-              <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                Saved Packets ({packets.length})
-              </p>
-              <div className="space-y-2">
-                {packets.map((pkt) => {
-                  const selected = pkt.id === activePacket.id;
-                  return (
-                    <div
-                      key={pkt.id}
-                      className={`flex items-start justify-between gap-2 rounded-lg border p-3 ${
-                        selected
-                          ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedId(pkt.id);
-                          saveActivePacketId(pkt.id);
-                        }}
-                        className="min-w-0 flex-1 text-left"
-                      >
-                        <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
-                          {pkt.jobTitle}
-                        </p>
-                        <p className="truncate text-xs text-[var(--text-secondary)]">
-                          {pkt.company}
-                        </p>
-                        <p className="tabular-nums mt-1 font-mono text-[11px] text-[var(--text-muted)]">
-                          Fit {pkt.ats.fitScore}% · ATS {pkt.ats.atsReadinessScore}%
-                        </p>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => void handleDeletePacket(pkt.id)}
-                        aria-label={`Delete packet for ${pkt.jobTitle}`}
-                        className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--danger)]"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  );
-                })}
+            <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <p className="tabular-nums text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Saved Packets ({packets.length})
+                </p>
+                {searchQuery && (
+                  <span className="tabular-nums font-mono text-[11px] text-[var(--text-muted)]">
+                    {filteredPackets.length} shown
+                  </span>
+                )}
               </div>
+
+              {packets.length > 1 && (
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Filter by role, company, location..."
+                    aria-label="Filter saved packets"
+                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-1.5 pr-8 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Clear packet filter"
+                      className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {filteredPackets.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-4 text-center text-xs text-[var(--text-muted)]">
+                  No packets match &ldquo;{searchQuery}&rdquo;.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {filteredPackets.map((pkt) => {
+                    const selected = pkt.id === activePacket.id;
+                    const confirming = confirmDeleteId === pkt.id;
+                    return (
+                      <div
+                        key={pkt.id}
+                        className={`rounded-lg border p-3 ${
+                          selected
+                            ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedId(pkt.id);
+                              saveActivePacketId(pkt.id);
+                            }}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                              {pkt.jobTitle}
+                            </p>
+                            <p className="truncate text-xs text-[var(--text-secondary)]">
+                              {pkt.company}
+                            </p>
+                            <p className="tabular-nums mt-1 font-mono text-[11px] text-[var(--text-muted)]">
+                              Fit {pkt.ats.fitScore}% · ATS {pkt.ats.atsReadinessScore}%
+                            </p>
+                          </button>
+
+                          {!confirming && (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(pkt.id)}
+                              aria-label={`Delete packet for ${pkt.jobTitle}`}
+                              className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--danger)]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+
+                        {confirming && (
+                          <div className="mt-2 flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
+                            <span className="text-[11px] font-medium text-[var(--danger)]">
+                              Delete this packet?
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleDeletePacket(pkt.id)}
+                                className="rounded bg-[var(--danger)] px-2 py-0.5 text-[11px] font-semibold text-white"
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
+
+            {jobsWithoutPacket.length > 0 && (
+              <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Generate from Recent Intakes
+                </p>
+                <div className="space-y-1.5">
+                  {jobsWithoutPacket.slice(0, 3).map((job) => (
+                    <button
+                      key={job.id}
+                      type="button"
+                      disabled={generatingJobId === job.id}
+                      onClick={() => void handleQuickGenerate(job)}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-left text-xs hover:border-[var(--accent-primary)] disabled:opacity-60"
+                    >
+                      <span className="min-w-0 truncate font-medium text-[var(--text-primary)]">
+                        {job.title} · {job.company}
+                      </span>
+                      {generatingJobId === job.id ? (
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-primary)]" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </aside>
 
           <div className="min-w-0 space-y-5 lg:col-span-8">
             <Reveal>
               <div className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
-                <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
-                  <div>
+                <div className="flex flex-col gap-3 border-b border-[var(--border-subtle)] pb-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="min-w-0 space-y-1">
                     <h2 className="text-lg font-bold text-[var(--text-primary)]">
                       {activePacket.jobTitle} — {activePacket.company}
                     </h2>
-                    <p className="text-xs text-[var(--text-muted)]">
-                      {activePacket.location} · Updated{' '}
-                      <span className="tabular-nums font-mono">
-                        {new Date(activePacket.updatedAt).toLocaleString()}
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">
+                      <span>{activePacket.location}</span>
+                      <span>
+                        Updated{' '}
+                        <span className="tabular-nums font-mono">
+                          {formatShortTimestamp(activePacket.updatedAt)}
+                        </span>
                       </span>
-                    </p>
+                      {safeSourceHref && (
+                        <a
+                          href={safeSourceHref}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 font-medium text-[var(--accent-primary)] hover:underline"
+                        >
+                          <span>Job Link</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                    </div>
                   </div>
 
-                  <span className="rounded-md bg-[var(--bg-subtle)] px-2.5 py-1 font-mono text-xs text-[var(--text-secondary)]">
-                    {activePacket.generationMode === 'gemini'
-                      ? `Gemini (${activePacket.modelUsed || 'Pro'})`
-                      : 'Deterministic Grounded'}
-                  </span>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <span className="rounded-md bg-[var(--bg-subtle)] px-2.5 py-1 font-mono text-xs text-[var(--text-secondary)]">
+                      {activePacket.generationMode === 'gemini'
+                        ? `AI (${activePacket.modelUsed || 'Pro'})`
+                        : 'Deterministic Grounded'}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadTextFile(
+                          `${slugifyCompany(activePacket.company)}-packet.md`,
+                          buildFullPacketBundle(activePacket, {
+                            markdown: draftMarkdown,
+                            coverLetter: draftCoverLetter,
+                            shortPitch: draftShortPitch,
+                            emailRecipient: draftEmailRecipient.trim(),
+                            emailSubject: draftEmailSubject,
+                            emailBody: draftEmailBody,
+                          })
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
+                    >
+                      <FileArchive className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                      <span>Export Full Packet (.md)</span>
+                    </button>
+                  </div>
                 </div>
+
+                {hasUnsavedChanges && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--warning)]/35 bg-[var(--warning-bg)] px-3 py-2 text-xs text-[var(--warning)]">
+                    <span className="font-medium">
+                      You have unsaved edits in this application packet.
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={handleDiscardEdits}
+                        className="inline-flex items-center gap-1 rounded border border-[var(--warning)]/30 bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)]"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>Discard</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void handleSaveEdits()}
+                        className="inline-flex items-center gap-1 rounded bg-[var(--accent-primary)] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
+                      >
+                        <Save className="h-3 w-3" />
+                        <span>{saving ? 'Saving...' : 'Save Changes'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <MetricBox label="Fit Score" value={`${activePacket.ats.fitScore}%`} />
@@ -376,14 +753,27 @@ export default function ApplicationStudioPage() {
                 </div>
 
                 <Accordion title="ATS Formatting & Grounding Audit">
-                  <ul className="list-disc space-y-1 pl-4 text-xs text-[var(--text-secondary)]">
-                    {[
-                      ...activePacket.ats.formattingNotes,
-                      ...activePacket.groundingNotes,
-                    ].map((note, idx) => (
-                      <li key={`audit-${idx}`}>{note}</li>
-                    ))}
-                  </ul>
+                  <div className="space-y-3">
+                    <ul className="list-disc space-y-1 pl-4 text-xs text-[var(--text-secondary)]">
+                      {[
+                        ...activePacket.ats.formattingNotes,
+                        ...activePacket.groundingNotes,
+                      ].map((note, idx) => (
+                        <li key={`audit-${idx}`}>{note}</li>
+                      ))}
+                    </ul>
+                    {activePacket.ats.missingNiceToHaveSkills.length > 0 && (
+                      <div className="border-t border-[var(--border-subtle)] pt-2">
+                        <p className="tabular-nums mb-1 text-xs font-medium text-[var(--text-muted)]">
+                          Missing Nice-to-Have (
+                          {activePacket.ats.missingNiceToHaveSkills.length}):{' '}
+                          <span className="font-mono">
+                            {activePacket.ats.missingNiceToHaveSkills.join(', ')}
+                          </span>
+                        </p>
+                      </div>
+                    )}
+                  </div>
                 </Accordion>
               </div>
             </Reveal>
@@ -477,9 +867,7 @@ export default function ApplicationStudioPage() {
                           type="button"
                           onClick={() =>
                             downloadTextFile(
-                              `${activePacket.company
-                                .toLowerCase()
-                                .replace(/[^a-z0-9]+/g, '-')}-resume.${activeExt}`,
+                              `${slugifyCompany(activePacket.company)}-resume.${activeExt}`,
                               activeResumeText
                             )
                           }
@@ -496,9 +884,7 @@ export default function ApplicationStudioPage() {
                             setExportingPdf(true);
                             try {
                               await downloadAtsResumePdf(
-                                `${activePacket.company
-                                  .toLowerCase()
-                                  .replace(/[^a-z0-9]+/g, '-')}-resume.pdf`,
+                                `${slugifyCompany(activePacket.company)}-resume.pdf`,
                                 draftMarkdown
                               );
                             } finally {
@@ -517,19 +903,29 @@ export default function ApplicationStudioPage() {
                       </div>
                     </div>
 
-                    {editingMarkdown && resumeFormat === 'markdown' ? (
-                      <textarea
-                        rows={18}
-                        value={draftMarkdown}
-                        onChange={(e) => setDraftMarkdown(e.target.value)}
-                        aria-label="Edit tailored Markdown resume"
-                        className="w-full rounded-lg border border-[var(--accent-primary)] bg-[var(--bg-canvas)] p-4 font-mono text-xs leading-relaxed text-[var(--text-primary)]"
-                      />
-                    ) : (
-                      <pre className="max-h-[520px] overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-[var(--text-primary)]">
-                        {activeResumeText}
-                      </pre>
-                    )}
+                    <AnimatePresence mode="wait">
+                      <motion.div
+                        key={resumeFormat}
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -4 }}
+                        transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                      >
+                        {editingMarkdown && resumeFormat === 'markdown' ? (
+                          <textarea
+                            rows={18}
+                            value={draftMarkdown}
+                            onChange={(e) => setDraftMarkdown(e.target.value)}
+                            aria-label="Edit tailored Markdown resume"
+                            className="w-full rounded-lg border border-[var(--accent-primary)] bg-[var(--bg-canvas)] p-4 font-mono text-xs leading-relaxed text-[var(--text-primary)]"
+                          />
+                        ) : (
+                          <pre className="max-h-[520px] overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-[var(--text-primary)]">
+                            {activeResumeText}
+                          </pre>
+                        )}
+                      </motion.div>
+                    </AnimatePresence>
                   </div>
                 )}
 
@@ -571,7 +967,7 @@ export default function ApplicationStudioPage() {
                           htmlFor="short-pitch-editor"
                           className="text-sm font-semibold text-[var(--text-primary)]"
                         >
-                          LinkedIn / Facebook / Recruiter DM Pitch
+                          Recruiter / LinkedIn / DM Pitch
                         </label>
                         <button
                           type="button"
@@ -718,9 +1114,7 @@ export default function ApplicationStudioPage() {
                           )}&body=${encodeURIComponent(draftEmailBody)}`;
                           try {
                             await downloadAtsResumePdf(
-                              `${activePacket.company
-                                .toLowerCase()
-                                .replace(/[^a-z0-9]+/g, '-')}-resume.pdf`,
+                              `${slugifyCompany(activePacket.company)}-resume.pdf`,
                               draftMarkdown
                             );
                             window.open(gmailUrl, '_blank', 'noopener,noreferrer');
@@ -745,23 +1139,26 @@ export default function ApplicationStudioPage() {
                           onClick={async () => {
                             setSavingGmailDraft(true);
                             setError(null);
+                            setEntitlementError(null);
                             try {
                               const res = await createGmailDraft({
                                 to: draftEmailRecipient.trim(),
                                 subject: draftEmailSubject,
                                 body: draftEmailBody,
                                 resumeMarkdown: draftMarkdown,
-                                filename: `${activePacket.company
-                                  .toLowerCase()
-                                  .replace(/[^a-z0-9]+/g, '-')}-resume.pdf`,
+                                filename: `${slugifyCompany(activePacket.company)}-resume.pdf`,
                               });
                               setGmailDraftLink(res.gmailDraftUrl);
                             } catch (err) {
-                              setError(
-                                err instanceof Error
-                                  ? err.message
-                                  : 'Unable to create Gmail draft.'
-                              );
+                              if (isEntitlementError(err)) {
+                                setEntitlementError(err);
+                              } else {
+                                setError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Unable to create Gmail draft.'
+                                );
+                              }
                             } finally {
                               setSavingGmailDraft(false);
                             }
@@ -828,31 +1225,37 @@ export default function ApplicationStudioPage() {
 
                 {kitTab === 'checklist' && (
                   <div className="space-y-3">
-                    {activePacket.promptChecklist.map((item, idx) => (
-                      <div
-                        key={`prompt-${idx}`}
-                        className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
-                            {item.prompt}
-                          </h3>
-                          <button
-                            type="button"
-                            onClick={() => void copyValue(`chk-${idx}`, item.answer)}
-                            className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium"
-                          >
-                            {copiedKey === `chk-${idx}` ? (
-                              <Check className="h-3 w-3 text-[var(--success)]" />
-                            ) : (
-                              <Copy className="h-3 w-3" />
-                            )}
-                            <span>{copiedKey === `chk-${idx}` ? 'Copied' : 'Copy'}</span>
-                          </button>
+                    {activePacket.promptChecklist.length === 0 ? (
+                      <p className="text-sm text-[var(--text-muted)]">
+                        No screening prompt responses generated for this packet.
+                      </p>
+                    ) : (
+                      activePacket.promptChecklist.map((item, idx) => (
+                        <div
+                          key={`prompt-${idx}`}
+                          className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
+                              {item.prompt}
+                            </h3>
+                            <button
+                              type="button"
+                              onClick={() => void copyValue(`chk-${idx}`, item.answer)}
+                              className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium"
+                            >
+                              {copiedKey === `chk-${idx}` ? (
+                                <Check className="h-3 w-3 text-[var(--success)]" />
+                              ) : (
+                                <Copy className="h-3 w-3" />
+                              )}
+                              <span>{copiedKey === `chk-${idx}` ? 'Copied' : 'Copy'}</span>
+                            </button>
+                          </div>
+                          <p className="text-sm text-[var(--text-primary)]">{item.answer}</p>
                         </div>
-                        <p className="text-sm text-[var(--text-primary)]">{item.answer}</p>
-                      </div>
-                    ))}
+                      ))
+                    )}
                   </div>
                 )}
               </motion.div>
@@ -905,7 +1308,7 @@ function SkillList({
 
   return (
     <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
-      <p className="mb-1.5 text-xs font-semibold text-[var(--text-primary)]">
+      <p className="tabular-nums mb-1.5 text-xs font-semibold text-[var(--text-primary)]">
         {title} ({items.length})
       </p>
       {items.length === 0 ? (

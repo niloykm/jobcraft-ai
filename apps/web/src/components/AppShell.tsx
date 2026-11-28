@@ -7,6 +7,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
 import { fetchHealth } from '@/lib/api';
+import { brandConfig, safeHttpHref } from '@/lib/brand';
 
 const NAV_ITEMS = [
   { href: '/', label: 'Job Intake', mobileLabel: 'Intake', icon: Briefcase },
@@ -46,6 +47,13 @@ export function AppShell({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const supportHref = safeHttpHref(brandConfig.supportUrl);
+  const privacyHref = safeHttpHref(brandConfig.privacyUrl);
+  const termsHref = safeHttpHref(brandConfig.termsUrl);
+  const hasFooterLinks = Boolean(
+    brandConfig.supportEmail || supportHref || privacyHref || termsHref
+  );
+
   return (
     <div className="flex min-h-screen flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <header className="sticky top-0 z-40 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95 backdrop-blur-xs">
@@ -57,29 +65,16 @@ export function AppShell({ children }: { children: ReactNode }) {
             >
               <span
                 aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--accent-primary)] text-white"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-primary)] font-mono text-xs font-bold tracking-tight text-white"
               >
-                <svg
-                  viewBox="0 0 24 24"
-                  className="h-4 w-4"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <rect x="4" y="4" width="16" height="16" rx="2" />
-                  <path d="M8 9h8" />
-                  <path d="M8 13h5" />
-                  <path d="M8 17h3" />
-                </svg>
+                {brandConfig.logoMonogram}
               </span>
               <span className="flex flex-col">
                 <span className="text-sm font-bold tracking-tight text-[var(--text-primary)]">
-                  JobCraft AI
+                  {brandConfig.productName}
                 </span>
                 <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                  Intake &amp; Packet Workbench
+                  {brandConfig.tagline}
                 </span>
               </span>
             </Link>
@@ -112,7 +107,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 >
                   {active && (
                     <motion.span
-                      layoutId="jobcraft-nav-pill"
+                      layoutId="primary-nav-pill"
                       transition={{ type: 'spring', stiffness: 400, damping: 31 }}
                       className="absolute inset-0 -z-10 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xs"
                     />
@@ -138,12 +133,54 @@ export function AppShell({ children }: { children: ReactNode }) {
       <footer className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]">
         <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-4 text-xs text-[var(--text-muted)] sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <p>
-            JobCraft AI — Honest ATS alignment &amp; grounded application packets.
+            {brandConfig.productName} — Grounded ATS alignment &amp; application packets.
           </p>
-          <p className="font-mono">
-            Supports Pasted JDs, LinkedIn &amp; Facebook Posts + Single-Column ATS
-            Exports
-          </p>
+          {hasFooterLinks ? (
+            <div className="flex flex-wrap items-center gap-4">
+              {brandConfig.supportEmail && (
+                <a
+                  href={`mailto:${encodeURIComponent(brandConfig.supportEmail)}`}
+                  className="hover:text-[var(--text-primary)] hover:underline"
+                >
+                  {brandConfig.supportEmail}
+                </a>
+              )}
+              {supportHref && (
+                <a
+                  href={supportHref}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="hover:text-[var(--text-primary)] hover:underline"
+                >
+                  Support
+                </a>
+              )}
+              {privacyHref && (
+                <a
+                  href={privacyHref}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="hover:text-[var(--text-primary)] hover:underline"
+                >
+                  Privacy
+                </a>
+              )}
+              {termsHref && (
+                <a
+                  href={termsHref}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="hover:text-[var(--text-primary)] hover:underline"
+                >
+                  Terms
+                </a>
+              )}
+            </div>
+          ) : (
+            <p className="font-mono">
+              Pasted JDs, Job URLs &amp; Single-Column ATS Exports
+            </p>
+          )}
         </div>
       </footer>
     </div>
@@ -180,7 +217,7 @@ function StatusBadge({
     return (
       <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--success)]/25 bg-[var(--success-bg)] px-2.5 py-1 text-xs font-medium whitespace-nowrap text-[var(--success)]">
         <span className="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
-        {compact ? 'Gemini AI' : 'Gemini Dual-Tier Ready'}
+        {compact ? 'AI Ready' : 'AI Dual-Tier Ready'}
       </span>
     );
   }

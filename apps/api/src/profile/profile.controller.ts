@@ -2,13 +2,16 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
+  Headers,
   Post,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { CandidateProfile, IngestProfileResponse } from '@jobcraft/shared';
+import { assertApiEntitlement } from '../common/entitlements';
 import { IngestProfileDto } from './dto/ingest-profile.dto';
 import { ProfileService } from './profile.service';
 
@@ -21,8 +24,18 @@ export class ProfileController {
     return { profile: this.profileService.getProfile() };
   }
 
+  @Delete()
+  clearProfile(): { cleared: boolean } {
+    this.profileService.clearProfile();
+    return { cleared: true };
+  }
+
   @Post('ingest')
-  async ingest(@Body() dto: IngestProfileDto): Promise<IngestProfileResponse> {
+  async ingest(
+    @Headers() headers: Record<string, string | string[] | undefined>,
+    @Body() dto: IngestProfileDto
+  ): Promise<IngestProfileResponse> {
+    await assertApiEntitlement(headers, 'profile_ingest');
     return this.profileService.ingest(dto);
   }
 

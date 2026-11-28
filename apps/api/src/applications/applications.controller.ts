@@ -1,8 +1,9 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, Param, Patch, Post } from '@nestjs/common';
 import type {
   ApplicationPacket,
   CreateGmailDraftResponse,
 } from '@jobcraft/shared';
+import { assertApiEntitlement } from '../common/entitlements';
 import { ApplicationsService } from './applications.service';
 import { CreateGmailDraftDto } from './dto/create-gmail-draft.dto';
 import { GenerateApplicationDto } from './dto/generate-application.dto';
@@ -13,14 +14,20 @@ export class ApplicationsController {
   constructor(private readonly applicationsService: ApplicationsService) {}
 
   @Post('generate')
-  async generate(@Body() dto: GenerateApplicationDto): Promise<ApplicationPacket> {
+  async generate(
+    @Headers() headers: Record<string, string | string[] | undefined>,
+    @Body() dto: GenerateApplicationDto
+  ): Promise<ApplicationPacket> {
+    await assertApiEntitlement(headers, 'packet_generate');
     return this.applicationsService.generate(dto);
   }
 
   @Post('gmail-draft')
   async createGmailDraft(
+    @Headers() headers: Record<string, string | string[] | undefined>,
     @Body() dto: CreateGmailDraftDto
   ): Promise<CreateGmailDraftResponse> {
+    await assertApiEntitlement(headers, 'gmail_draft');
     return this.applicationsService.createGmailDraft(dto);
   }
 

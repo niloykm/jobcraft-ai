@@ -5,7 +5,9 @@ import {
   analyzeAtsAlignment,
   extractBestApplicationEmail,
   extractSkillsFromText,
+  isSafeExternalUrl,
   normalizeSkillName,
+  resolveBrandConfig,
   type CandidateProfile,
   type IntakePlatform,
   type JobIntakeRequest,
@@ -183,26 +185,20 @@ export class JobsService {
   private async fetchUrlMetadata(rawUrl: string): Promise<UrlFetchOutcome> {
     const platform = this.classifyPlatform(rawUrl);
     const label = this.platformLabel(platform);
+    const brand = resolveBrandConfig(process.env);
 
-    let parsedUrl: URL;
-    try {
-      parsedUrl = new URL(rawUrl);
-      if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-        return {
-          platform,
-          urlStatus: 'invalid_url',
-          urlNotice: 'Only http:// and https:// links are supported. Paste the job text directly below.',
-          extractedText: '',
-        };
-      }
-    } catch {
+    const safeCheck = isSafeExternalUrl(rawUrl);
+    if (!safeCheck.safe || !safeCheck.parsed) {
       return {
         platform,
         urlStatus: 'invalid_url',
-        urlNotice: 'The entered URL is invalid. Paste the job post text below instead.',
+        urlNotice:
+          safeCheck.reason ||
+          'The entered URL cannot be fetched automatically. Paste the job post text below instead.',
         extractedText: '',
       };
     }
+    const parsedUrl = safeCheck.parsed;
 
     try {
       const res = await fetch(parsedUrl.toString(), {
@@ -220,7 +216,7 @@ export class JobsService {
         return {
           platform,
           urlStatus: 'blocked',
-          urlNotice: `${label} restricted automated access (HTTP ${res.status}). Paste the post or job description text below so JobCraft AI can parse every requirement cleanly.`,
+          urlNotice: `${label} restricted automated access (HTTP ${res.status}). Paste the post or job description text below so ${brand.productName} can parse every requirement cleanly.`,
           extractedText: '',
         };
       }

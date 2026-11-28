@@ -1,3 +1,5 @@
+import type { EntitlementMode } from './entitlements';
+
 export interface VerifiedProject {
   id: string;
   name: string;
@@ -174,6 +176,8 @@ export interface CreateGmailDraftResponse {
 
 export interface HealthResponse {
   status: 'ok';
+  brandName?: string;
+  entitlementMode?: EntitlementMode;
   geminiConfigured: boolean;
   extractionModel: string;
   generationModel: string;

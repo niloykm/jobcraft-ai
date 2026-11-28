@@ -1,5 +1,6 @@
-import { Body, Controller, Delete, Get, Param, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, Param, Post } from '@nestjs/common';
 import type { ParsedJobPost } from '@jobcraft/shared';
+import { assertApiEntitlement } from '../common/entitlements';
 import { JobIntakeDto } from './dto/job-intake.dto';
 import { JobsService } from './jobs.service';
 
@@ -8,7 +9,11 @@ export class JobsController {
   constructor(private readonly jobsService: JobsService) {}
 
   @Post('intake')
-  async intake(@Body() dto: JobIntakeDto): Promise<ParsedJobPost> {
+  async intake(
+    @Headers() headers: Record<string, string | string[] | undefined>,
+    @Body() dto: JobIntakeDto
+  ): Promise<ParsedJobPost> {
+    await assertApiEntitlement(headers, 'job_intake');
     return this.jobsService.intake(dto);
   }
 

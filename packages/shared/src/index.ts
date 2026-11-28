@@ -1,2 +1,4 @@
 export * from './types';
 export * from './ats';
+export * from './config';
+export * from './entitlements';
