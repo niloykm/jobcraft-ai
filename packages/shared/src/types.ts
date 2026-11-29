@@ -125,6 +125,7 @@ export interface PromptAnswer {
 export type AuthMethod = 'google' | 'email_otp';
 export type AuthSessionMode = AuthMethod | 'unauthenticated';
 export type AuthProviderMode = AuthSessionMode;
+export type OtpDeliveryMode = 'smtp' | 'local_preview' | 'unconfigured';
 
 export interface AuthSessionUser {
   id: string;
@@ -143,11 +144,14 @@ export interface AuthSessionState {
   oauthConfigured: boolean;
   emailOtpEnabled: boolean;
   smtpConfigured: boolean;
+  otpDeliveryMode?: OtpDeliveryMode;
   gmailConnected: boolean;
   user: AuthSessionUser | null;
   redirectUri: string;
   missingEnvVars?: string[];
+  invalidEnvVars?: string[];
   missingSmtpEnvVars?: string[];
+  invalidSmtpEnvVars?: string[];
 }
 
 export interface SendEmailOtpRequest {
@@ -333,6 +337,7 @@ export interface GmailConnectionStatus {
   connectedAt?: string;
   redirectUri: string;
   missingEnvVars?: string[];
+  invalidEnvVars?: string[];
 }
 
 export interface GmailAuthUrlResponse {
@@ -355,5 +360,11 @@ export interface HealthResponse {
   googleAuthConfigured?: boolean;
   emailOtpEnabled?: boolean;
   smtpConfigured?: boolean;
+  otpDeliveryMode?: OtpDeliveryMode;
+  sessionSecretConfigured?: boolean;
+  missingGoogleEnvVars?: string[];
+  invalidGoogleEnvVars?: string[];
+  missingSmtpEnvVars?: string[];
+  invalidSmtpEnvVars?: string[];
   timestamp: string;
 }

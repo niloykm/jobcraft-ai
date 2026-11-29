@@ -8,16 +8,19 @@ import type {
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   Loader2,
   Mail,
+  RefreshCw,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import { usePathname } from 'next/navigation';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  AuthApiError,
   fetchGoogleSignInUrl,
   sendEmailOtp,
   verifyEmailOtp,
@@ -28,8 +31,13 @@ interface AuthModalProps {
   open: boolean;
   onClose: () => void;
   session: AuthSessionState | null;
+  sessionLoading?: boolean;
+  sessionError?: string | null;
+  onRetrySession?: () => void;
   onSignedIn: (nextSession: AuthSessionState, method: AuthMethod) => void;
 }
+
+const EMAIL_FORMAT_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 function GoogleMark() {
   return (
@@ -58,13 +66,30 @@ function GoogleMark() {
   );
 }
 
+function EnvVarCodeList({ vars }: { vars: string[] }) {
+  return (
+    <>
+      {vars.map((name, idx) => (
+        <span key={name}>
+          {idx > 0 ? ', ' : ''}
+          <code className="font-mono text-[11px]">{name}</code>
+        </span>
+      ))}
+    </>
+  );
+}
+
 export function AuthModal({
   open,
   onClose,
   session,
+  sessionLoading = false,
+  sessionError = null,
+  onRetrySession,
   onSignedIn,
 }: AuthModalProps) {
   const pathname = usePathname();
+  const otpCodeInputRef = useRef<HTMLInputElement>(null);
   const [step, setStep] = useState<'email' | 'verify'>('email');
   const [emailInput, setEmailInput] = useState('');
   const [otpCode, setOtpCode] = useState('');
@@ -73,6 +98,9 @@ export function AuthModal({
     null
   );
   const [resendCooldown, setResendCooldown] = useState(0);
+  const [challengeInvalidated, setChallengeInvalidated] = useState<
+    'locked' | 'expired' | 'used' | null
+  >(null);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [sendingOtp, setSendingOtp] = useState(false);
   const [verifyingOtp, setVerifyingOtp] = useState(false);
@@ -111,6 +139,14 @@ export function AuthModal({
     }
   }, [open]);
 
+  useEffect(() => {
+    if (!open || step !== 'verify') return;
+    const timer = window.setTimeout(() => {
+      otpCodeInputRef.current?.focus();
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [open, step]);
+
   async function handleGoogleContinue() {
     setError(null);
     setGoogleLoading(true);
@@ -129,8 +165,8 @@ export function AuthModal({
 
   async function submitSendOtp(targetEmail: string) {
     const cleaned = targetEmail.trim().toLowerCase();
-    if (!cleaned) {
-      setError('Enter your email address to receive a verification code.');
+    if (!cleaned || !EMAIL_FORMAT_RE.test(cleaned)) {
+      setError('Enter a valid email address to receive a verification code.');
       return;
     }
 
@@ -141,9 +177,13 @@ export function AuthModal({
       setEmailInput(res.email);
       setOtpSendResult(res);
       setOtpCode('');
+      setChallengeInvalidated(null);
       setStep('verify');
       setResendCooldown(res.resendAfterSeconds);
     } catch (err) {
+      if (err instanceof AuthApiError && err.retryAfterSeconds) {
+        setResendCooldown(err.retryAfterSeconds);
+      }
       setError(
         err instanceof Error
           ? err.message
@@ -161,6 +201,10 @@ export function AuthModal({
 
   async function handleVerifyOtpSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (challengeInvalidated) {
+      setError('Request a new 6-digit verification code before continuing.');
+      return;
+    }
     const cleanCode = otpCode.trim();
     if (!/^\d{6}$/.test(cleanCode)) {
       setError('Enter the 6-digit numeric code sent to your email.');
@@ -180,10 +224,32 @@ export function AuthModal({
         setOtpCode('');
         setDisplayName('');
         setOtpSendResult(null);
+        setChallengeInvalidated(null);
         setResendCooldown(0);
         onSignedIn(res.session, 'email_otp');
       }
     } catch (err) {
+      if (err instanceof AuthApiError) {
+        if (err.code === 'OTP_MAX_ATTEMPTS') {
+          setChallengeInvalidated('locked');
+          setOtpSendResult((prev) =>
+            prev ? { ...prev, devCode: undefined } : prev
+          );
+        } else if (err.code === 'OTP_EXPIRED') {
+          setChallengeInvalidated('expired');
+          setOtpSendResult((prev) =>
+            prev ? { ...prev, devCode: undefined } : prev
+          );
+        } else if (err.code === 'OTP_ALREADY_USED') {
+          setChallengeInvalidated('used');
+          setOtpSendResult((prev) =>
+            prev ? { ...prev, devCode: undefined } : prev
+          );
+        }
+        if (err.retryAfterSeconds) {
+          setResendCooldown(err.retryAfterSeconds);
+        }
+      }
       setError(
         err instanceof Error
           ? err.message
@@ -196,6 +262,13 @@ export function AuthModal({
 
   const oauthConfigured = session?.oauthConfigured ?? false;
   const smtpConfigured = session?.smtpConfigured ?? false;
+  const otpDeliveryMode =
+    session?.otpDeliveryMode ?? (smtpConfigured ? 'smtp' : 'unconfigured');
+  const missingOAuthVars = session?.missingEnvVars ?? [];
+  const invalidOAuthVars = session?.invalidEnvVars ?? [];
+  const missingSmtpVars = session?.missingSmtpEnvVars ?? [];
+  const invalidSmtpVars = session?.invalidSmtpEnvVars ?? [];
+  const checkingSession = sessionLoading && !session;
 
   return (
     <AnimatePresence>
@@ -264,242 +337,390 @@ export function AuthModal({
               </div>
             )}
 
-            <div className="mt-5 space-y-4">
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  disabled={!oauthConfigured || googleLoading}
-                  onClick={() => void handleGoogleContinue()}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-2.5 text-sm font-semibold text-[var(--text-primary)] shadow-xs hover:border-[var(--accent-primary)] hover:bg-[var(--bg-canvas)] disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {googleLoading ? (
-                    <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-primary)]" />
-                  ) : (
-                    <GoogleMark />
-                  )}
-                  <span>
-                    {googleLoading
-                      ? 'Redirecting to Google...'
-                      : 'Continue with Google'}
+            {sessionError && !session && (
+              <div
+                role="alert"
+                className="mt-4 flex items-start justify-between gap-3 rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-bg)] px-3 py-2.5 text-xs text-[var(--danger)]"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span className="leading-relaxed font-medium">
+                    {sessionError}
                   </span>
-                </button>
-                <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                  {oauthConfigured
-                    ? 'Grants openid profile + gmail.compose so 1-click drafts attach your PDF resume automatically.'
-                    : 'Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in your environment to enable Google Sign-In and Gmail draft sync.'}
-                </p>
-              </div>
-
-              <div className="relative flex items-center py-1">
-                <div className="flex-1 border-t border-[var(--border-subtle)]" />
-                <span className="px-3 text-[11px] font-medium text-[var(--text-muted)]">
-                  or continue with email code
-                </span>
-                <div className="flex-1 border-t border-[var(--border-subtle)]" />
-              </div>
-
-              <AnimatePresence mode="wait">
-                {step === 'email' ? (
-                  <motion.form
-                    key="otp-email"
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -6 }}
-                    transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                    onSubmit={handleSendOtpSubmit}
-                    className="space-y-3"
+                </div>
+                {onRetrySession && (
+                  <button
+                    type="button"
+                    onClick={onRetrySession}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--danger)]/30 bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--danger)] hover:bg-[var(--danger-bg)]"
                   >
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="auth-otp-email"
-                        className="block text-xs font-semibold text-[var(--text-primary)]"
-                      >
-                        Email address
-                      </label>
-                      <input
-                        id="auth-otp-email"
-                        type="email"
-                        required
-                        autoComplete="email"
-                        value={emailInput}
-                        onChange={(e) => setEmailInput(e.target.value)}
-                        placeholder="you@company.com"
-                        className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus:bg-[var(--bg-surface)]"
-                      />
-                    </div>
+                    <RefreshCw className="h-3 w-3" />
+                    <span>Retry</span>
+                  </button>
+                )}
+              </div>
+            )}
 
-                    <button
-                      type="submit"
-                      disabled={sendingOtp}
-                      className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent-primary)] px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-[var(--accent-hover)] disabled:opacity-60"
-                    >
-                      {sendingOtp ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Mail className="h-4 w-4" />
-                      )}
-                      <span>{sendingOtp ? 'Sending OTP...' : 'Send OTP'}</span>
-                    </button>
+            {checkingSession ? (
+              <div
+                aria-busy="true"
+                aria-label="Checking authentication configuration"
+                className="mt-5 space-y-4"
+              >
+                <div className="space-y-2">
+                  <div className="h-10 w-full animate-pulse rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]" />
+                  <div className="h-3.5 w-3/4 animate-pulse rounded bg-[var(--bg-subtle)]" />
+                </div>
+                <div className="h-px w-full bg-[var(--border-subtle)]" />
+                <div className="space-y-2.5">
+                  <div className="h-3.5 w-24 animate-pulse rounded bg-[var(--bg-subtle)]" />
+                  <div className="h-10 w-full animate-pulse rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]" />
+                  <div className="h-10 w-full animate-pulse rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]" />
+                </div>
+              </div>
+            ) : (
+              <div className="mt-5 space-y-4">
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    disabled={!oauthConfigured || googleLoading || !session}
+                    onClick={() => void handleGoogleContinue()}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-sm font-semibold text-[var(--text-primary)] shadow-xs hover:border-[var(--accent-primary)] hover:bg-[var(--bg-canvas)] disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {googleLoading ? (
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--accent-primary)]" />
+                    ) : (
+                      <GoogleMark />
+                    )}
+                    <span className="whitespace-nowrap">
+                      {googleLoading
+                        ? 'Redirecting to Google...'
+                        : 'Continue with Google'}
+                    </span>
+                    {!oauthConfigured && session && (
+                      <span className="shrink-0 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--text-secondary)]">
+                        Setup required
+                      </span>
+                    )}
+                  </button>
 
-                    <div className="space-y-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
-                      <p>
-                        Issues a single-use 6-digit verification code valid for
-                        10 minutes.
-                      </p>
-                      {!smtpConfigured && (
+                  {oauthConfigured ? (
+                    <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                      Requests <code className="font-mono">openid email profile</code>{' '}
+                      + <code className="font-mono">gmail.compose</code> so
+                      1-click drafts attach your PDF resume automatically.
+                    </p>
+                  ) : session ? (
+                    <div className="space-y-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                      {missingOAuthVars.length > 0 && (
                         <p>
-                          SMTP env vars (<code className="font-mono">SMTP_HOST</code>,{' '}
-                          <code className="font-mono">SMTP_PORT</code>,{' '}
-                          <code className="font-mono">SMTP_USER</code>,{' '}
-                          <code className="font-mono">SMTP_PASS</code>,{' '}
-                          <code className="font-mono">MAIL_FROM</code>) are not
-                          set; localhost testing provides a local code preview.
+                          Missing:{' '}
+                          <EnvVarCodeList vars={missingOAuthVars} />.
                         </p>
                       )}
-                    </div>
-                  </motion.form>
-                ) : (
-                  <motion.form
-                    key="otp-verify"
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -6 }}
-                    transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                    onSubmit={handleVerifyOtpSubmit}
-                    className="space-y-3"
-                  >
-                    <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs">
-                      <div className="min-w-0">
-                        <p className="text-[11px] text-[var(--text-muted)]">
-                          Verification code for
+                      {invalidOAuthVars.length > 0 && (
+                        <p className="text-[var(--danger)]">
+                          Invalid format:{' '}
+                          <EnvVarCodeList vars={invalidOAuthVars} />.
                         </p>
-                        <p className="truncate font-mono font-semibold text-[var(--text-primary)]">
-                          {otpSendResult?.email || emailInput}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setStep('email');
-                          setError(null);
-                          setOtpCode('');
-                        }}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)]"
-                      >
-                        <ArrowLeft className="h-3 w-3" />
-                        <span>Change</span>
-                      </button>
-                    </div>
-
-                    {otpSendResult?.delivery === 'local_fallback' &&
-                    otpSendResult.devCode ? (
-                      <div className="space-y-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-subtle)] p-3 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
-                            <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-                            Local SMTP Fallback
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setOtpCode(otpSendResult.devCode ?? '')}
-                            className="rounded-md bg-[var(--accent-primary)] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[var(--accent-hover)]"
-                          >
-                            Use code
-                          </button>
+                      )}
+                      {missingOAuthVars.length === 0 &&
+                        invalidOAuthVars.length === 0 && (
+                          <p>
+                            Configure <code className="font-mono">GOOGLE_CLIENT_ID</code>{' '}
+                            and <code className="font-mono">GOOGLE_CLIENT_SECRET</code>{' '}
+                            to enable Google Sign-In and Gmail draft sync.
+                          </p>
+                        )}
+                      {session.redirectUri && (
+                        <div className="space-y-0.5 text-[var(--text-muted)]">
+                          <span className="block">Callback URI:</span>
+                          <code className="block break-all font-mono text-[10px] text-[var(--text-primary)]">
+                            {session.redirectUri}
+                          </code>
                         </div>
-                        <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                          {otpSendResult.message}
-                        </p>
-                        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-center font-mono text-base font-bold tracking-[0.25em] text-[var(--text-primary)] tabular-nums">
-                          {otpSendResult.devCode}
-                        </div>
-                      </div>
-                    ) : otpSendResult ? (
-                      <div className="flex items-start gap-2 rounded-xl border border-[var(--success)]/30 bg-[var(--success-bg)] px-3 py-2 text-xs text-[var(--success)]">
-                        <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                        <span className="leading-relaxed">
-                          {otpSendResult.message}
-                        </span>
-                      </div>
-                    ) : null}
-
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="auth-otp-code"
-                        className="block text-xs font-semibold text-[var(--text-primary)]"
-                      >
-                        6-digit verification code
-                      </label>
-                      <input
-                        id="auth-otp-code"
-                        type="text"
-                        inputMode="numeric"
-                        autoComplete="one-time-code"
-                        maxLength={6}
-                        required
-                        value={otpCode}
-                        onChange={(e) =>
-                          setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))
-                        }
-                        placeholder="000000"
-                        className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-center font-mono text-lg font-semibold tracking-[0.25em] text-[var(--text-primary)] tabular-nums placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus:bg-[var(--bg-surface)]"
-                      />
+                      )}
                     </div>
+                  ) : null}
+                </div>
 
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="auth-otp-name"
-                        className="block text-xs font-medium text-[var(--text-secondary)]"
-                      >
-                        Display name (optional)
-                      </label>
-                      <input
-                        id="auth-otp-name"
-                        type="text"
-                        autoComplete="name"
-                        maxLength={80}
-                        value={displayName}
-                        onChange={(e) => setDisplayName(e.target.value)}
-                        placeholder="Your full name"
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus:bg-[var(--bg-surface)]"
-                      />
-                    </div>
+                <div className="relative flex items-center py-1">
+                  <div className="flex-1 border-t border-[var(--border-subtle)]" />
+                  <span className="px-3 text-[11px] font-medium text-[var(--text-muted)]">
+                    or continue with email code
+                  </span>
+                  <div className="flex-1 border-t border-[var(--border-subtle)]" />
+                </div>
 
-                    <div className="flex flex-col gap-2 pt-1 sm:flex-row">
+                <AnimatePresence mode="wait">
+                  {step === 'email' ? (
+                    <motion.form
+                      key="otp-email"
+                      noValidate
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                      onSubmit={handleSendOtpSubmit}
+                      className="space-y-3"
+                    >
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="auth-otp-email"
+                          className="block text-xs font-semibold text-[var(--text-primary)]"
+                        >
+                          Email address
+                        </label>
+                        <input
+                          id="auth-otp-email"
+                          type="email"
+                          required
+                          autoComplete="email"
+                          disabled={
+                            !session || otpDeliveryMode === 'unconfigured'
+                          }
+                          value={emailInput}
+                          onChange={(e) => {
+                            setEmailInput(e.target.value);
+                            if (error) setError(null);
+                          }}
+                          placeholder="you@company.com"
+                          className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus:bg-[var(--bg-surface)] disabled:cursor-not-allowed disabled:opacity-60"
+                        />
+                      </div>
+
                       <button
                         type="submit"
-                        disabled={verifyingOtp}
-                        className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--accent-primary)] px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-[var(--accent-hover)] disabled:opacity-60"
+                        disabled={
+                          sendingOtp ||
+                          !session ||
+                          otpDeliveryMode === 'unconfigured'
+                        }
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent-primary)] px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-60"
                       >
-                        {verifyingOtp ? (
+                        {sendingOtp ? (
                           <Loader2 className="h-4 w-4 animate-spin" />
                         ) : (
-                          <CheckCircle2 className="h-4 w-4" />
+                          <Mail className="h-4 w-4" />
                         )}
-                        <span>
-                          {verifyingOtp ? 'Verifying...' : 'Verify & Sign In'}
-                        </span>
+                        <span>{sendingOtp ? 'Sending OTP...' : 'Send OTP'}</span>
                       </button>
 
-                      <button
-                        type="button"
-                        disabled={sendingOtp || resendCooldown > 0}
-                        onClick={() =>
-                          void submitSendOtp(otpSendResult?.email || emailInput)
-                        }
-                        className="tabular-nums inline-flex items-center justify-center rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)] disabled:opacity-60"
-                      >
-                        {sendingOtp
-                          ? 'Sending...'
-                          : resendCooldown > 0
-                            ? `Resend in ${resendCooldown}s`
-                            : 'Resend OTP'}
-                      </button>
-                    </div>
-                  </motion.form>
-                )}
-              </AnimatePresence>
-            </div>
+                      {otpDeliveryMode === 'smtp' ? (
+                        <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                          Issues a single-use 6-digit verification code valid for
+                          10 minutes via configured SMTP.
+                        </p>
+                      ) : otpDeliveryMode === 'local_preview' ? (
+                        <div className="space-y-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                          <p>
+                            Issues a single-use 6-digit verification code valid
+                            for 10 minutes.
+                          </p>
+                          <p>
+                            {missingSmtpVars.length > 0 && (
+                              <>
+                                Missing SMTP vars:{' '}
+                                <EnvVarCodeList vars={missingSmtpVars} />.{' '}
+                              </>
+                            )}
+                            {invalidSmtpVars.length > 0 && (
+                              <>
+                                Invalid SMTP vars:{' '}
+                                <EnvVarCodeList vars={invalidSmtpVars} />.{' '}
+                              </>
+                            )}
+                            Local development preview displays the verification
+                            code below after clicking Send OTP.
+                          </p>
+                        </div>
+                      ) : session ? (
+                        <div className="flex items-start gap-2 rounded-xl border border-[var(--warning)]/30 bg-[var(--warning-bg)] px-3 py-2.5 text-[11px] leading-relaxed text-[var(--warning)]">
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          <div className="space-y-1">
+                            <p className="font-semibold">
+                              Email OTP delivery is not configured for this
+                              deployment.
+                            </p>
+                            {missingSmtpVars.length > 0 && (
+                              <p>
+                                Missing:{' '}
+                                <EnvVarCodeList vars={missingSmtpVars} />.
+                              </p>
+                            )}
+                            {invalidSmtpVars.length > 0 && (
+                              <p>
+                                Invalid:{' '}
+                                <EnvVarCodeList vars={invalidSmtpVars} />.
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      ) : null}
+                    </motion.form>
+                  ) : (
+                    <motion.form
+                      key="otp-verify"
+                      noValidate
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                      onSubmit={handleVerifyOtpSubmit}
+                      className="space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs">
+                        <div className="min-w-0">
+                          <p className="text-[11px] text-[var(--text-muted)]">
+                            Verification code for
+                          </p>
+                          <p className="truncate font-mono font-semibold text-[var(--text-primary)]">
+                            {otpSendResult?.email || emailInput}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStep('email');
+                            setError(null);
+                            setOtpCode('');
+                            setChallengeInvalidated(null);
+                          }}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)]"
+                        >
+                          <ArrowLeft className="h-3 w-3" />
+                          <span>Change</span>
+                        </button>
+                      </div>
+
+                      {otpSendResult?.delivery === 'local_fallback' &&
+                      otpSendResult.devCode &&
+                      !challengeInvalidated ? (
+                        <div className="space-y-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-subtle)] p-3 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                              <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                              Local SMTP Fallback
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOtpCode(otpSendResult.devCode ?? '');
+                                if (error) setError(null);
+                              }}
+                              className="rounded-md bg-[var(--accent-primary)] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[var(--accent-hover)]"
+                            >
+                              Use code
+                            </button>
+                          </div>
+                          <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                            {otpSendResult.message}
+                          </p>
+                          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-center font-mono text-base font-bold tracking-[0.25em] text-[var(--text-primary)] tabular-nums">
+                            {otpSendResult.devCode}
+                          </div>
+                        </div>
+                      ) : otpSendResult && !challengeInvalidated ? (
+                        <div className="flex items-start gap-2 rounded-xl border border-[var(--success)]/30 bg-[var(--success-bg)] px-3 py-2 text-xs text-[var(--success)]">
+                          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          <span className="leading-relaxed">
+                            {otpSendResult.message}
+                          </span>
+                        </div>
+                      ) : null}
+
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="auth-otp-code"
+                          className="block text-xs font-semibold text-[var(--text-primary)]"
+                        >
+                          6-digit verification code
+                        </label>
+                        <input
+                          ref={otpCodeInputRef}
+                          id="auth-otp-code"
+                          type="text"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          maxLength={6}
+                          required
+                          disabled={Boolean(challengeInvalidated)}
+                          value={otpCode}
+                          onChange={(e) => {
+                            setOtpCode(
+                              e.target.value.replace(/\D/g, '').slice(0, 6)
+                            );
+                            if (error) setError(null);
+                          }}
+                          placeholder="000000"
+                          className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-center font-mono text-lg font-semibold tracking-[0.25em] text-[var(--text-primary)] tabular-nums placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus:bg-[var(--bg-surface)] disabled:cursor-not-allowed disabled:opacity-60"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="auth-otp-name"
+                          className="block text-xs font-medium text-[var(--text-secondary)]"
+                        >
+                          Display name (optional)
+                        </label>
+                        <input
+                          id="auth-otp-name"
+                          type="text"
+                          autoComplete="name"
+                          maxLength={80}
+                          disabled={Boolean(challengeInvalidated)}
+                          value={displayName}
+                          onChange={(e) => setDisplayName(e.target.value)}
+                          placeholder="Your full name"
+                          className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus:bg-[var(--bg-surface)] disabled:cursor-not-allowed disabled:opacity-60"
+                        />
+                      </div>
+
+                      <div className="flex flex-col gap-2 pt-1 sm:flex-row">
+                        <button
+                          type="submit"
+                          disabled={verifyingOtp || Boolean(challengeInvalidated)}
+                          className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--accent-primary)] px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {verifyingOtp ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="h-4 w-4" />
+                          )}
+                          <span>
+                            {verifyingOtp ? 'Verifying...' : 'Verify & Sign In'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={sendingOtp || resendCooldown > 0}
+                          onClick={() =>
+                            void submitSendOtp(
+                              otpSendResult?.email || emailInput
+                            )
+                          }
+                          className={`tabular-nums inline-flex items-center justify-center rounded-xl px-3.5 py-2.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-60 ${
+                            challengeInvalidated
+                              ? 'bg-[var(--accent-primary)] text-white shadow-xs hover:bg-[var(--accent-hover)]'
+                              : 'border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {sendingOtp
+                            ? 'Sending...'
+                            : resendCooldown > 0
+                              ? `Resend in ${resendCooldown}s`
+                              : challengeInvalidated
+                                ? 'Request New Code'
+                                : 'Resend OTP'}
+                        </button>
+                      </div>
+                    </motion.form>
+                  )}
+                </AnimatePresence>
+              </div>
+            )}
           </motion.div>
         </div>
       )}

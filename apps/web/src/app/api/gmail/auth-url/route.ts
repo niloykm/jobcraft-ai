@@ -15,14 +15,22 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const returnTo = searchParams.get('returnTo') ?? undefined;
     const result = createGmailAuthUrl(returnTo, origin);
-    const res = NextResponse.json({ url: result.url, state: result.state });
+    const res = NextResponse.json(
+      { url: result.url, state: result.state },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
     applyCookieMutations(res, origin, result.cookies);
     return res;
   } catch (error) {
     if (error instanceof GmailApiError) {
       return NextResponse.json(
-        { message: error.message, code: error.code },
-        { status: error.statusCode }
+        {
+          message: error.message,
+          code: error.code,
+          missingEnvVars: error.missingEnvVars,
+          invalidEnvVars: error.invalidEnvVars,
+        },
+        { status: error.statusCode, headers: { 'Cache-Control': 'no-store' } }
       );
     }
     return NextResponse.json(
@@ -32,7 +40,7 @@ export async function GET(req: Request) {
             ? error.message
             : 'Unable to initialize Gmail OAuth.',
       },
-      { status: 400 }
+      { status: 400, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 }

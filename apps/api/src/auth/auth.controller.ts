@@ -16,8 +16,10 @@ export class AuthController {
 
   @Get('session')
   getSession(
-    @Headers() headers: Record<string, string | string[] | undefined>
+    @Headers() headers: Record<string, string | string[] | undefined>,
+    @Res({ passthrough: true }) res: Response
   ): AuthSessionState {
+    res.setHeader('Cache-Control', 'no-store');
     return this.authService.resolveSession(headers).auth;
   }
 
@@ -27,6 +29,7 @@ export class AuthController {
     @Query('returnTo') returnTo?: string,
     @Query('includeGmail') includeGmail?: string
   ): GmailAuthUrlResponse {
+    res.setHeader('Cache-Control', 'no-store');
     const result = this.authService.createAuthStart({
       returnTo,
       includeGmail: includeGmail !== 'false',
@@ -42,6 +45,7 @@ export class AuthController {
     @Query('returnTo') returnTo?: string,
     @Query('includeGmail') includeGmail?: string
   ): void {
+    res.setHeader('Cache-Control', 'no-store');
     try {
       const result = this.authService.createAuthStart({
         returnTo,
@@ -72,6 +76,7 @@ export class AuthController {
     @Query('state') state?: string,
     @Query('error') oauthError?: string
   ): Promise<void> {
+    res.setHeader('Cache-Control', 'no-store');
     const { redirectUrl, cookies } = await this.authService.handleCallback({
       headers,
       code,
@@ -89,6 +94,7 @@ export class AuthController {
     @Body() body: SendEmailOtpDto,
     @Res({ passthrough: true }) res: Response
   ): Promise<SendEmailOtpResponse> {
+    res.setHeader('Cache-Control', 'no-store');
     try {
       const result = await this.authService.sendEmailOtp(headers, body.email);
       this.authService.applyCookies(res, result.cookies);
@@ -112,6 +118,7 @@ export class AuthController {
     @Body() body: VerifyEmailOtpDto,
     @Res({ passthrough: true }) res: Response
   ): Promise<VerifyEmailOtpResponse> {
+    res.setHeader('Cache-Control', 'no-store');
     try {
       const result = await this.authService.verifyEmailOtp(headers, body);
       this.authService.applyCookies(res, result.cookies);
@@ -129,6 +136,7 @@ export class AuthController {
     @Headers() headers: Record<string, string | string[] | undefined>,
     @Res({ passthrough: true }) res: Response
   ): Promise<{ signedOut: boolean }> {
+    res.setHeader('Cache-Control', 'no-store');
     const result = await this.authService.signOut(headers);
     this.authService.applyCookies(res, result.cookies);
     return { signedOut: result.signedOut };

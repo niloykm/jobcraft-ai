@@ -24,6 +24,7 @@ export async function GET(req: Request) {
     defaultFlow: 'signin',
   });
   const res = NextResponse.redirect(redirectUrl);
+  res.headers.set('Cache-Control', 'no-store');
   applyCookieMutations(res, origin, cookies);
   return res;
 }

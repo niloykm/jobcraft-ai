@@ -17,13 +17,15 @@ export async function POST(req: Request) {
   if (!body || typeof body.email !== 'string') {
     return NextResponse.json(
       { message: 'Email address is required.', code: 'INVALID_EMAIL' },
-      { status: 400 }
+      { status: 400, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 
   try {
     const result = await sendEmailOtpChallenge(req, body.email);
-    const res = NextResponse.json(result.response);
+    const res = NextResponse.json(result.response, {
+      headers: { 'Cache-Control': 'no-store' },
+    });
     applyCookieMutations(res, origin, result.cookies);
     return res;
   } catch (error) {
@@ -34,8 +36,9 @@ export async function POST(req: Request) {
           code: error.code,
           retryAfterSeconds: error.retryAfterSeconds,
           missingSmtpEnvVars: error.missingEnvVars,
+          invalidEnvVars: error.invalidEnvVars,
         },
-        { status: error.statusCode }
+        { status: error.statusCode, headers: { 'Cache-Control': 'no-store' } }
       );
       if (error.retryAfterSeconds) {
         res.headers.set('Retry-After', String(error.retryAfterSeconds));
@@ -53,7 +56,7 @@ export async function POST(req: Request) {
             ? error.message
             : 'Unable to send verification code.',
       },
-      { status: 500 }
+      { status: 500, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 }

@@ -21,14 +21,22 @@ export async function GET(req: Request) {
       flow: 'signin',
       requestOrigin: origin,
     });
-    const res = NextResponse.json({ url: result.url, state: result.state });
+    const res = NextResponse.json(
+      { url: result.url, state: result.state },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
     applyCookieMutations(res, origin, result.cookies);
     return res;
   } catch (error) {
     if (error instanceof GmailApiError) {
       return NextResponse.json(
-        { message: error.message, code: error.code },
-        { status: error.statusCode }
+        {
+          message: error.message,
+          code: error.code,
+          missingEnvVars: error.missingEnvVars,
+          invalidEnvVars: error.invalidEnvVars,
+        },
+        { status: error.statusCode, headers: { 'Cache-Control': 'no-store' } }
       );
     }
     return NextResponse.json(
@@ -38,7 +46,7 @@ export async function GET(req: Request) {
             ? error.message
             : 'Unable to initialize Google sign-in.',
       },
-      { status: 400 }
+      { status: 400, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 }

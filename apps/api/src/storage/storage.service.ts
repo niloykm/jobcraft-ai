@@ -23,7 +23,10 @@ interface GmailOAuthStateEntry {
   flow?: 'signin' | 'gmail';
   includeGmail?: boolean;
   createdAt: number;
+  consumed?: boolean;
 }
+
+export type OtpConsumedReason = 'used' | 'locked' | 'expired' | 'superseded';
 
 export interface EmailOtpChallengeEntry {
   challengeId: string;
@@ -34,7 +37,18 @@ export interface EmailOtpChallengeEntry {
   issuedAt: number;
   attempts: number;
   consumed?: boolean;
+  consumedReason?: OtpConsumedReason;
 }
+
+export type ConsumedOAuthStateResult =
+  | {
+      status: 'valid';
+      returnTo: string;
+      flow: 'signin' | 'gmail';
+      includeGmail: boolean;
+    }
+  | { status: 'consumed' }
+  | { status: 'missing' };
 
 export interface EmailOtpRateLimitEntry {
   email: string;
@@ -101,7 +115,9 @@ export class StorageService {
   private readonly storePath: string;
 
   constructor() {
-    this.storePath = resolve(__dirname, '..', '..', 'data', 'store.json');
+    this.storePath =
+      process.env.API_STORE_FILE_PATH?.trim() ||
+      resolve(__dirname, '..', '..', 'data', 'store.json');
     this.ensureStore();
   }
 
@@ -319,34 +335,48 @@ export class StorageService {
       (entry) => now - entry.createdAt <= OAUTH_STATE_TTL_MS && entry.state !== state
     );
     store.gmailOAuthStates = [
-      ...fresh.slice(-19),
-      { state, returnTo, flow, includeGmail, createdAt: now },
+      ...fresh.slice(-39),
+      { state, returnTo, flow, includeGmail, createdAt: now, consumed: false },
     ];
     this.writeStore(store);
   }
 
-  consumeGmailOAuthState(state: string): {
-    returnTo: string;
-    flow: 'signin' | 'gmail';
-    includeGmail: boolean;
-  } | null {
+  consumeGmailOAuthState(state: string): ConsumedOAuthStateResult {
     const store = this.readStore();
     const now = Date.now();
     const entries = store.gmailOAuthStates ?? [];
-    const match = entries.find(
-      (entry) => entry.state === state && now - entry.createdAt <= OAUTH_STATE_TTL_MS
+    const fresh = entries.filter(
+      (entry) => now - entry.createdAt <= OAUTH_STATE_TTL_MS
     );
-    store.gmailOAuthStates = entries.filter(
-      (entry) => entry.state !== state && now - entry.createdAt <= OAUTH_STATE_TTL_MS
+    const match = fresh.find((entry) => entry.state === state);
+
+    if (!match) {
+      if (fresh.length !== entries.length) {
+        store.gmailOAuthStates = fresh;
+        this.writeStore(store);
+      }
+      return { status: 'missing' };
+    }
+
+    if (match.consumed) {
+      if (fresh.length !== entries.length) {
+        store.gmailOAuthStates = fresh;
+        this.writeStore(store);
+      }
+      return { status: 'consumed' };
+    }
+
+    store.gmailOAuthStates = fresh.map((entry) =>
+      entry.state === state ? { ...entry, consumed: true } : entry
     );
     this.writeStore(store);
-    return match
-      ? {
-          returnTo: match.returnTo,
-          flow: match.flow ?? 'gmail',
-          includeGmail: match.includeGmail ?? true,
-        }
-      : null;
+
+    return {
+      status: 'valid',
+      returnTo: match.returnTo,
+      flow: match.flow ?? 'gmail',
+      includeGmail: match.includeGmail ?? true,
+    };
   }
 
   getEmailOtpRateTimestamps(email: string, windowMs: number): number[] {
@@ -364,16 +394,19 @@ export class StorageService {
     const store = this.readStore();
     const normalized = email.trim().toLowerCase();
     const nextLimits: EmailOtpRateLimitEntry[] = [];
+    let currentTs: number[] = [];
 
     for (const item of store.emailOtpRateLimits ?? []) {
-      if (item.email === normalized) continue;
       const activeTs = item.timestamps.filter((ts) => now - ts <= windowMs);
+      if (item.email === normalized) {
+        currentTs = activeTs;
+        continue;
+      }
       if (activeTs.length > 0) {
         nextLimits.push({ email: item.email, timestamps: activeTs });
       }
     }
 
-    const currentTs = this.getEmailOtpRateTimestamps(normalized, windowMs);
     nextLimits.push({
       email: normalized,
       timestamps: [...currentTs, now].slice(-20),
@@ -386,13 +419,22 @@ export class StorageService {
   saveEmailOtpChallenge(entry: EmailOtpChallengeEntry): void {
     const store = this.readStore();
     const now = Date.now();
-    const fresh = (store.emailOtpChallenges ?? []).filter(
-      (item) =>
-        now - item.expiresAt <= OTP_CHALLENGE_RETENTION_MS &&
-        item.challengeId !== entry.challengeId &&
-        !(item.email === entry.email && !item.consumed)
-    );
-    store.emailOtpChallenges = [...fresh.slice(-199), entry];
+    const normalizedEmail = entry.email.trim().toLowerCase();
+    const fresh = (store.emailOtpChallenges ?? [])
+      .filter(
+        (item) =>
+          now - item.expiresAt <= OTP_CHALLENGE_RETENTION_MS &&
+          item.challengeId !== entry.challengeId
+      )
+      .map((item) =>
+        item.email === normalizedEmail && !item.consumed
+          ? { ...item, consumed: true, consumedReason: 'superseded' as const }
+          : item
+      );
+    store.emailOtpChallenges = [
+      ...fresh.slice(-199),
+      { ...entry, email: normalizedEmail },
+    ];
     this.writeStore(store);
   }
 
@@ -431,13 +473,20 @@ export class StorageService {
     return updatedEntry;
   }
 
-  consumeEmailOtpChallenge(challengeId: string): void {
+  consumeEmailOtpChallenge(
+    challengeId: string,
+    reason: OtpConsumedReason = 'used'
+  ): void {
     const store = this.readStore();
     let changed = false;
     store.emailOtpChallenges = (store.emailOtpChallenges ?? []).map((item) => {
       if (item.challengeId !== challengeId) return item;
       changed = true;
-      return { ...item, consumed: true };
+      return {
+        ...item,
+        consumed: true,
+        consumedReason: item.consumedReason ?? reason,
+      };
     });
     if (changed) {
       this.writeStore(store);

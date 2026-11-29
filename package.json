@@ -8,6 +8,7 @@
     "build": "pnpm build:shared && pnpm --filter @jobcraft/api build && pnpm --filter @jobcraft/web build",
     "lint": "pnpm --filter @jobcraft/web lint && pnpm typecheck",
     "typecheck": "pnpm build:shared && pnpm --filter @jobcraft/api typecheck && pnpm --filter @jobcraft/web typecheck",
+    "test:auth": "pnpm build:shared && pnpm --filter @jobcraft/api exec tsx --test ../../scripts/verify-auth.test.ts",
     "dev:api": "pnpm --filter @jobcraft/api dev",
     "dev:web": "pnpm --filter @jobcraft/web dev"
   }

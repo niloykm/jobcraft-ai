@@ -1,12 +1,21 @@
 import { Controller, Get, Headers } from '@nestjs/common';
-import { resolveBrandConfig, type HealthResponse } from '@jobcraft/shared';
+import {
+  resolveAuthSessionSecretStatus,
+  resolveBrandConfig,
+  resolveOtpDeliveryMode,
+  type HealthResponse,
+} from '@jobcraft/shared';
+import { AuthService } from '../auth/auth.service';
 import { getSmtpConfig } from '../auth/mailer';
 import { getApiEntitlementMode } from '../common/entitlements';
 import { GmailService } from '../gmail/gmail.service';
 
 @Controller('health')
 export class HealthController {
-  constructor(private readonly gmailService: GmailService) {}
+  constructor(
+    private readonly gmailService: GmailService,
+    private readonly authService: AuthService
+  ) {}
 
   @Get()
   getHealth(
@@ -15,6 +24,11 @@ export class HealthController {
     const brand = resolveBrandConfig(process.env);
     const gmailStatus = this.gmailService.getStatus(headers);
     const smtpCfg = getSmtpConfig();
+    const otpDeliveryMode = resolveOtpDeliveryMode(process.env, {
+      smtpConfigured: smtpCfg.smtpConfigured,
+      requestOrigin: this.authService.getRequestHostOrigin(headers),
+    });
+    const secretStatus = resolveAuthSessionSecretStatus(process.env);
     return {
       status: 'ok',
       brandName: brand.productName,
@@ -31,8 +45,16 @@ export class HealthController {
       gmailOauthConfigured: gmailStatus.oauthConfigured,
       gmailConnected: gmailStatus.connected,
       googleAuthConfigured: gmailStatus.oauthConfigured,
-      emailOtpEnabled: true,
+      emailOtpEnabled: otpDeliveryMode !== 'unconfigured',
       smtpConfigured: smtpCfg.smtpConfigured,
+      otpDeliveryMode,
+      sessionSecretConfigured: secretStatus.configured,
+      missingGoogleEnvVars: gmailStatus.missingEnvVars,
+      invalidGoogleEnvVars: gmailStatus.invalidEnvVars,
+      missingSmtpEnvVars:
+        smtpCfg.missingEnvVars.length > 0 ? smtpCfg.missingEnvVars : undefined,
+      invalidSmtpEnvVars:
+        smtpCfg.invalidEnvVars.length > 0 ? smtpCfg.invalidEnvVars : undefined,
       timestamp: new Date().toISOString(),
     };
   }

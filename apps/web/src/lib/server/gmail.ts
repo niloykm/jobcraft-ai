@@ -4,6 +4,7 @@ import {
   buildGmailDraftUrl,
   GMAIL_COMPOSE_SCOPE,
   GOOGLE_IDENTITY_SCOPES,
+  hasGmailComposeScope,
   resolveBrandConfig,
   type CreateGmailDraftRequest,
   type CreateGmailDraftResponse,
@@ -58,6 +59,7 @@ export function getGmailConnectionStatus(req: Request): GmailConnectionStatus {
     connectedAt: stored?.connectedAt,
     redirectUri: cfg.redirectUri,
     missingEnvVars: cfg.missingEnvVars.length > 0 ? cfg.missingEnvVars : undefined,
+    invalidEnvVars: cfg.invalidEnvVars.length > 0 ? cfg.invalidEnvVars : undefined,
   };
 }
 
@@ -103,6 +105,7 @@ export async function disconnectGmailAccount(req: Request): Promise<{
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ token: revokeToken }),
+        signal: AbortSignal.timeout(10000),
       });
     } catch {
       // best-effort token revocation
@@ -144,6 +147,14 @@ async function resolveAccessToken(
   const workspaceKey = session.workspaceKey;
   const legacyRefresh = process.env.GMAIL_REFRESH_TOKEN?.trim();
 
+  if (stored && !hasGmailComposeScope(stored.scope)) {
+    throw new GmailApiError(
+      'Gmail draft permission (gmail.compose) has not been granted. Connect Gmail first to create drafts.',
+      401,
+      'GMAIL_NOT_CONNECTED'
+    );
+  }
+
   if (
     !forceRefresh &&
     stored?.accessToken &&
@@ -164,7 +175,7 @@ async function resolveAccessToken(
     );
   }
 
-  if (!cfg.clientId || !cfg.clientSecret) {
+  if (!cfg.oauthConfigured) {
     throw new GmailApiError(
       'Google OAuth credentials are not configured on the server.',
       401,
@@ -181,6 +192,7 @@ async function resolveAccessToken(
       refresh_token: refreshToken,
       grant_type: 'refresh_token',
     }),
+    signal: AbortSignal.timeout(10000),
   });
 
   const tokenData = (await tokenRes.json().catch(() => ({}))) as GoogleTokenResponse;
@@ -204,6 +216,16 @@ async function resolveAccessToken(
     );
   }
 
+  const refreshedScope = tokenData.scope || stored?.scope || GMAIL_COMPOSE_SCOPE;
+  if (!hasGmailComposeScope(refreshedScope)) {
+    clearStoredGmailTokens(workspaceKey);
+    throw new GmailApiError(
+      'Gmail draft permission (gmail.compose) is no longer granted. Please reconnect Gmail.',
+      401,
+      'GMAIL_REAUTH_REQUIRED'
+    );
+  }
+
   const expiryDate =
     typeof tokenData.expires_in === 'number'
       ? Date.now() + tokenData.expires_in * 1000
@@ -213,7 +235,8 @@ async function resolveAccessToken(
     accessToken: tokenData.access_token,
     refreshToken: tokenData.refresh_token || refreshToken,
     expiryDate,
-    scope: tokenData.scope || stored?.scope || GMAIL_COMPOSE_SCOPE,
+    scope: refreshedScope,
+    accountEmail: stored?.accountEmail,
     connectedAt: stored?.connectedAt || new Date().toISOString(),
   };
 
@@ -270,6 +293,7 @@ export async function createGmailDraftServer(
           raw: rawEncoded,
         },
       }),
+      signal: AbortSignal.timeout(10000),
     });
 
   let tokenInfo = await resolveAccessToken(req, false);

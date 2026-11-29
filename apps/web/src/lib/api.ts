@@ -99,6 +99,39 @@ export function isGmailAuthError(error: unknown): error is GmailAuthError {
   return error instanceof GmailAuthError;
 }
 
+export class AuthApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  readonly retryAfterSeconds?: number;
+  readonly remainingAttempts?: number;
+  readonly missingEnvVars?: string[];
+  readonly missingSmtpEnvVars?: string[];
+  readonly invalidEnvVars?: string[];
+
+  constructor(
+    message: string,
+    options: {
+      status: number;
+      code?: string;
+      retryAfterSeconds?: number;
+      remainingAttempts?: number;
+      missingEnvVars?: string[];
+      missingSmtpEnvVars?: string[];
+      invalidEnvVars?: string[];
+    }
+  ) {
+    super(message);
+    this.name = 'AuthApiError';
+    this.status = options.status;
+    this.code = options.code;
+    this.retryAfterSeconds = options.retryAfterSeconds;
+    this.remainingAttempts = options.remainingAttempts;
+    this.missingEnvVars = options.missingEnvVars;
+    this.missingSmtpEnvVars = options.missingSmtpEnvVars;
+    this.invalidEnvVars = options.invalidEnvVars;
+  }
+}
+
 function emitWorkspaceUpdate(): void {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(new CustomEvent(WORKSPACE_UPDATED_EVENT));
@@ -233,6 +266,11 @@ interface ApiErrorBody {
   code?: string;
   feature?: EntitlementFeature;
   upgradeUrl?: string;
+  retryAfterSeconds?: number;
+  remainingAttempts?: number;
+  missingEnvVars?: string[];
+  missingSmtpEnvVars?: string[];
+  invalidEnvVars?: string[];
 }
 
 async function parseErrorAndThrow(
@@ -269,6 +307,38 @@ async function parseErrorAndThrow(
       errBody?.code === 'GMAIL_REAUTH_REQUIRED')
   ) {
     throw new GmailAuthError(message, errBody.code);
+  }
+
+  const retryHeader = response.headers.get('Retry-After');
+  const parsedRetryAfter = retryHeader
+    ? Number.parseInt(retryHeader, 10)
+    : Number.NaN;
+  const retryAfterSeconds =
+    typeof errBody?.retryAfterSeconds === 'number'
+      ? errBody.retryAfterSeconds
+      : Number.isFinite(parsedRetryAfter) && parsedRetryAfter > 0
+        ? parsedRetryAfter
+        : undefined;
+
+  if (
+    errBody?.code?.startsWith('OTP_') ||
+    errBody?.code?.startsWith('SMTP_') ||
+    errBody?.code?.startsWith('GOOGLE_OAUTH_') ||
+    errBody?.code === 'INVALID_EMAIL' ||
+    retryAfterSeconds !== undefined
+  ) {
+    throw new AuthApiError(message, {
+      status: response.status,
+      code: errBody?.code,
+      retryAfterSeconds,
+      remainingAttempts:
+        typeof errBody?.remainingAttempts === 'number'
+          ? errBody.remainingAttempts
+          : undefined,
+      missingEnvVars: errBody?.missingEnvVars,
+      missingSmtpEnvVars: errBody?.missingSmtpEnvVars,
+      invalidEnvVars: errBody?.invalidEnvVars,
+    });
   }
 
   throw new Error(message);

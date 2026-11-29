@@ -23,6 +23,7 @@ export async function GET(req: Request) {
       requestOrigin: origin,
     });
     const res = NextResponse.redirect(result.url);
+    res.headers.set('Cache-Control', 'no-store');
     applyCookieMutations(res, origin, result.cookies);
     return res;
   } catch (error) {
@@ -30,12 +31,14 @@ export async function GET(req: Request) {
       error instanceof Error
         ? error.message
         : 'Google OAuth is not configured.';
-    return NextResponse.redirect(
+    const res = NextResponse.redirect(
       buildFrontendRedirectUrl(
         returnTo || '/',
         { auth: 'error', reason },
         origin
       )
     );
+    res.headers.set('Cache-Control', 'no-store');
+    return res;
   }
 }

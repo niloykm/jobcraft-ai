@@ -1,16 +1,12 @@
-import { resolveBrandConfig } from '@jobcraft/shared';
+import {
+  resolveBrandConfig,
+  resolveSmtpEnv,
+  type SmtpEnvResult,
+} from '@jobcraft/shared';
 import nodemailer from 'nodemailer';
+import { ensureEnvLoaded } from './env';
 
-export interface SmtpConfig {
-  host: string;
-  port: number;
-  secure: boolean;
-  user: string;
-  pass: string;
-  from: string;
-  missingEnvVars: string[];
-  smtpConfigured: boolean;
-}
+export type SmtpConfig = SmtpEnvResult;
 
 function escapeHtml(raw: string): string {
   return raw
@@ -22,40 +18,8 @@ function escapeHtml(raw: string): string {
 }
 
 export function getSmtpConfig(): SmtpConfig {
-  const host = process.env.SMTP_HOST?.trim() || '';
-  const rawPort = process.env.SMTP_PORT?.trim() || '';
-  const parsedPort = rawPort ? Number.parseInt(rawPort, 10) : 587;
-  const portValid =
-    Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535;
-  const port = portValid ? parsedPort : 587;
-
-  const secureRaw = process.env.SMTP_SECURE?.trim().toLowerCase();
-  const secure =
-    secureRaw === 'true' ? true : secureRaw === 'false' ? false : port === 465;
-
-  const user = process.env.SMTP_USER?.trim() || '';
-  const pass = process.env.SMTP_PASS?.trim() || '';
-  const from = process.env.MAIL_FROM?.trim() || '';
-
-  const missingEnvVars: string[] = [];
-  if (!host) missingEnvVars.push('SMTP_HOST');
-  if ((rawPort && !portValid) || (!rawPort && !host)) {
-    missingEnvVars.push('SMTP_PORT');
-  }
-  if (!user) missingEnvVars.push('SMTP_USER');
-  if (!pass) missingEnvVars.push('SMTP_PASS');
-  if (!from) missingEnvVars.push('MAIL_FROM');
-
-  return {
-    host,
-    port,
-    secure,
-    user,
-    pass,
-    from,
-    missingEnvVars,
-    smtpConfigured: Boolean(host && portValid && user && pass && from),
-  };
+  ensureEnvLoaded();
+  return resolveSmtpEnv(process.env);
 }
 
 export async function sendEmailOtpMail(options: {
@@ -65,9 +29,17 @@ export async function sendEmailOtpMail(options: {
 }): Promise<void> {
   const cfg = getSmtpConfig();
   if (!cfg.smtpConfigured) {
-    throw new Error(
-      `SMTP is not configured (${cfg.missingEnvVars.join(', ')} missing).`
-    );
+    const details = [
+      cfg.missingEnvVars.length > 0
+        ? `missing: ${cfg.missingEnvVars.join(', ')}`
+        : '',
+      cfg.invalidEnvVars.length > 0
+        ? `invalid: ${cfg.invalidEnvVars.join(', ')}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('; ');
+    throw new Error(`SMTP is not configured (${details}).`);
   }
 
   const brand = resolveBrandConfig(process.env);

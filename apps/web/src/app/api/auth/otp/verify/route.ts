@@ -20,7 +20,7 @@ export async function POST(req: Request) {
         message: 'Email address and 6-digit verification code are required.',
         code: 'OTP_INVALID_FORMAT',
       },
-      { status: 400 }
+      { status: 400, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 
@@ -30,7 +30,9 @@ export async function POST(req: Request) {
       code: body.code,
       name: typeof body.name === 'string' ? body.name : undefined,
     });
-    const res = NextResponse.json(result.response);
+    const res = NextResponse.json(result.response, {
+      headers: { 'Cache-Control': 'no-store' },
+    });
     applyCookieMutations(res, origin, result.cookies);
     return res;
   } catch (error) {
@@ -40,8 +42,9 @@ export async function POST(req: Request) {
           message: error.message,
           code: error.code,
           retryAfterSeconds: error.retryAfterSeconds,
+          remainingAttempts: error.remainingAttempts,
         },
-        { status: error.statusCode }
+        { status: error.statusCode, headers: { 'Cache-Control': 'no-store' } }
       );
       if (error.cookies?.length) {
         applyCookieMutations(res, origin, error.cookies);
@@ -56,7 +59,7 @@ export async function POST(req: Request) {
             ? error.message
             : 'Unable to verify verification code.',
       },
-      { status: 500 }
+      { status: 500, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 }

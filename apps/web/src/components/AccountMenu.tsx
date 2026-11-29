@@ -15,6 +15,7 @@ import Image from 'next/image';
 import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import {
+  fetchAuthSession,
   fetchGmailAuthUrl,
   fetchGoogleSignInUrl,
   signOutAccount,
@@ -101,18 +102,26 @@ export function AccountMenu({
     try {
       await signOutAccount();
       setOpen(false);
-      onSessionChange({
-        mode: 'unauthenticated',
-        authenticated: false,
-        oauthConfigured: session?.oauthConfigured ?? false,
-        emailOtpEnabled: session?.emailOtpEnabled ?? true,
-        smtpConfigured: session?.smtpConfigured ?? false,
-        gmailConnected: false,
-        user: null,
-        redirectUri: session?.redirectUri ?? '/api/auth/google/callback',
-        missingEnvVars: session?.missingEnvVars,
-        missingSmtpEnvVars: session?.missingSmtpEnvVars,
-      });
+      const refreshed = await fetchAuthSession().catch(() => null);
+      if (refreshed) {
+        onSessionChange(refreshed);
+      } else {
+        onSessionChange({
+          mode: 'unauthenticated',
+          authenticated: false,
+          oauthConfigured: session?.oauthConfigured ?? false,
+          emailOtpEnabled: session?.emailOtpEnabled ?? true,
+          smtpConfigured: session?.smtpConfigured ?? false,
+          otpDeliveryMode: session?.otpDeliveryMode,
+          gmailConnected: false,
+          user: null,
+          redirectUri: session?.redirectUri ?? '/api/auth/google/callback',
+          missingEnvVars: session?.missingEnvVars,
+          invalidEnvVars: session?.invalidEnvVars,
+          missingSmtpEnvVars: session?.missingSmtpEnvVars,
+          invalidSmtpEnvVars: session?.invalidSmtpEnvVars,
+        });
+      }
     } catch (err) {
       onAuthError?.(
         err instanceof Error ? err.message : 'Unable to sign out right now.'
@@ -213,7 +222,19 @@ export function AccountMenu({
                     </button>
                   ) : (
                     <span
-                      title="Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to enable Gmail draft sync"
+                      title={
+                        [
+                          session.missingEnvVars?.length
+                            ? `Missing: ${session.missingEnvVars.join(', ')}`
+                            : '',
+                          session.invalidEnvVars?.length
+                            ? `Invalid: ${session.invalidEnvVars.join(', ')}`
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') ||
+                        'Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to enable Gmail draft sync'
+                      }
                       className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]"
                     >
                       OAuth not set

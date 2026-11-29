@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   AUTH_UPDATED_EVENT,
   fetchAuthSession,
@@ -101,6 +101,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [apiOffline, setApiOffline] = useState(false);
   const [authSession, setAuthSession] = useState<AuthSessionState | null>(null);
+  const [sessionLoading, setSessionLoading] = useState(true);
+  const [sessionError, setSessionError] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authBanner, setAuthBanner] = useState<{
     tone: 'success' | 'error';
@@ -108,25 +110,45 @@ export function AppShell({ children }: { children: ReactNode }) {
   } | null>(null);
   const [summary, setSummary] = useState<WorkspaceSummary>(INITIAL_SUMMARY);
 
+  const refreshAuthSession = useCallback(async () => {
+    setSessionLoading(true);
+    setSessionError(null);
+    try {
+      const session = await fetchAuthSession();
+      setAuthSession(session);
+    } catch (err) {
+      setSessionError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to check authentication configuration.'
+      );
+    } finally {
+      setSessionLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (typeof window !== 'undefined' && window.location.search) {
       const params = new URLSearchParams(window.location.search);
       const authState = params.get('auth');
+      const gmailState = params.get('gmail');
       const reason = params.get('reason');
+      let shouldUpdateUrl = false;
+
       if (authState === 'signed_in') {
         setAuthBanner({
           tone: 'success',
           message:
-            'Signed in with Google. Your profile, saved packets, and Gmail draft access are synced to your session.',
+            gmailState === 'not_granted'
+              ? 'Signed in with Google. Gmail draft sync was not granted — connect Gmail from the account menu or Packets tab if you want 1-click PDF draft creation.'
+              : 'Signed in with Google. Your profile, saved packets, and Gmail draft access are synced to your session.',
         });
         params.delete('auth');
         params.delete('reason');
-        const nextQuery = params.toString();
-        window.history.replaceState(
-          {},
-          '',
-          `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}`
-        );
+        if (gmailState === 'not_granted') {
+          params.delete('gmail');
+        }
+        shouldUpdateUrl = true;
       } else if (authState === 'error') {
         setAuthBanner({
           tone: 'error',
@@ -136,6 +158,31 @@ export function AppShell({ children }: { children: ReactNode }) {
         });
         params.delete('auth');
         params.delete('reason');
+        shouldUpdateUrl = true;
+      } else if (
+        pathname !== '/packets' &&
+        (gmailState === 'connected' || gmailState === 'error')
+      ) {
+        setAuthBanner(
+          gmailState === 'connected'
+            ? {
+                tone: 'success',
+                message:
+                  'Gmail draft access (gmail.compose) connected to your workspace.',
+              }
+            : {
+                tone: 'error',
+                message:
+                  reason ||
+                  'Google Gmail authorization could not be completed. Please try again.',
+              }
+        );
+        params.delete('gmail');
+        params.delete('reason');
+        shouldUpdateUrl = true;
+      }
+
+      if (shouldUpdateUrl) {
         const nextQuery = params.toString();
         window.history.replaceState(
           {},
@@ -144,7 +191,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         );
       }
     }
-  }, []);
+  }, [pathname]);
 
   useEffect(() => {
     const handleOpenAuth = () => setAuthModalOpen(true);
@@ -153,6 +200,12 @@ export function AppShell({ children }: { children: ReactNode }) {
       window.removeEventListener(OPEN_AUTH_MODAL_EVENT, handleOpenAuth);
     };
   }, []);
+
+  useEffect(() => {
+    if (authModalOpen && !authSession && !sessionLoading) {
+      void refreshAuthSession();
+    }
+  }, [authModalOpen, authSession, sessionLoading, refreshAuthSession]);
 
   useEffect(() => {
     let active = true;
@@ -167,19 +220,12 @@ export function AppShell({ children }: { children: ReactNode }) {
         setApiOffline(true);
       });
 
-    fetchAuthSession()
-      .then((session) => {
-        if (!active) return;
-        setAuthSession(session);
-      })
-      .catch(() => {
-        // leave session unresolved when backend is unreachable
-      });
+    void refreshAuthSession();
 
     return () => {
       active = false;
     };
-  }, []);
+  }, [refreshAuthSession]);
 
   useEffect(() => {
     const syncSummary = () => setSummary(readWorkspaceSummary());
@@ -233,7 +279,12 @@ export function AppShell({ children }: { children: ReactNode }) {
               <NotificationBell />
               <AccountMenu
                 session={authSession}
-                onSessionChange={setAuthSession}
+                onSessionChange={(nextSession) => {
+                  setAuthSession(nextSession);
+                  if (!nextSession.authenticated) {
+                    setAuthBanner(null);
+                  }
+                }}
                 onOpenSignIn={() => setAuthModalOpen(true)}
                 onAuthError={(message) =>
                   setAuthBanner({ tone: 'error', message })
@@ -374,8 +425,12 @@ export function AppShell({ children }: { children: ReactNode }) {
         open={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
         session={authSession}
+        sessionLoading={sessionLoading}
+        sessionError={sessionError}
+        onRetrySession={() => void refreshAuthSession()}
         onSignedIn={(nextSession, method) => {
           setAuthSession(nextSession);
+          setSessionError(null);
           setAuthModalOpen(false);
           setAuthBanner({
             tone: 'success',

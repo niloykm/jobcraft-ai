@@ -22,7 +22,10 @@ interface GmailOAuthStateEntry {
   flow?: 'signin' | 'gmail';
   includeGmail?: boolean;
   createdAt: number;
+  consumed?: boolean;
 }
+
+export type OtpConsumedReason = 'used' | 'locked' | 'expired' | 'superseded';
 
 export interface EmailOtpChallengeEntry {
   challengeId: string;
@@ -33,7 +36,18 @@ export interface EmailOtpChallengeEntry {
   issuedAt: number;
   attempts: number;
   consumed?: boolean;
+  consumedReason?: OtpConsumedReason;
 }
+
+export type ConsumedOAuthStateResult =
+  | {
+      status: 'valid';
+      returnTo: string;
+      flow: 'signin' | 'gmail';
+      includeGmail: boolean;
+    }
+  | { status: 'consumed' }
+  | { status: 'missing' };
 
 export interface EmailOtpRateLimitEntry {
   email: string;
@@ -66,8 +80,22 @@ interface StoreData {
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const OTP_CHALLENGE_RETENTION_MS = 20 * 60 * 1000;
 
-const STORE_PATH =
-  process.env.STORE_FILE_PATH?.trim() || '/tmp/jobcraft-ats-store.json';
+function getStorePath(): string {
+  return process.env.STORE_FILE_PATH?.trim() || '/tmp/jobcraft-ats-store.json';
+}
+
+function emptyStore(): StoreData {
+  return {
+    workspaces: {
+      [DEFAULT_WORKSPACE_KEY]: emptyWorkspace(),
+    },
+    gmailOAuthStates: [],
+    emailOtpChallenges: [],
+    emailOtpRateLimits: [],
+  };
+}
+
+let lastLoadedStorePath: string | null = null;
 
 function emptyWorkspace(): WorkspaceData {
   return {
@@ -83,14 +111,7 @@ function emptyWorkspace(): WorkspaceData {
   };
 }
 
-let memoryStore: StoreData = {
-  workspaces: {
-    [DEFAULT_WORKSPACE_KEY]: emptyWorkspace(),
-  },
-  gmailOAuthStates: [],
-  emailOtpChallenges: [],
-  emailOtpRateLimits: [],
-};
+let memoryStore: StoreData = emptyStore();
 
 function sanitizeWorkspaceKey(raw?: string): string {
   const cleaned = raw?.trim();
@@ -152,9 +173,14 @@ function normalizeStore(parsed: Partial<StoreData>): StoreData {
 }
 
 function readStore(): StoreData {
+  const storePath = getStorePath();
+  if (storePath !== lastLoadedStorePath) {
+    memoryStore = emptyStore();
+    lastLoadedStorePath = storePath;
+  }
   try {
-    if (!existsSync(STORE_PATH)) return memoryStore;
-    const raw = readFileSync(STORE_PATH, 'utf8');
+    if (!existsSync(storePath)) return memoryStore;
+    const raw = readFileSync(storePath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<StoreData>;
     memoryStore = normalizeStore(parsed);
     return memoryStore;
@@ -164,11 +190,13 @@ function readStore(): StoreData {
 }
 
 function writeStore(next: StoreData): void {
+  const storePath = getStorePath();
+  lastLoadedStorePath = storePath;
   memoryStore = next;
   try {
-    const dir = dirname(STORE_PATH);
+    const dir = dirname(storePath);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    writeFileSync(STORE_PATH, JSON.stringify(next, null, 2), 'utf8');
+    writeFileSync(storePath, JSON.stringify(next, null, 2), 'utf8');
   } catch {
     // keep in-memory store if /tmp write is unavailable
   }
@@ -330,34 +358,48 @@ export function saveStoredGmailOAuthState(
   writeStore({
     ...store,
     gmailOAuthStates: [
-      ...fresh.slice(-19),
-      { state, returnTo, flow, includeGmail, createdAt: now },
+      ...fresh.slice(-39),
+      { state, returnTo, flow, includeGmail, createdAt: now, consumed: false },
     ],
   });
 }
 
-export function consumeStoredGmailOAuthState(state: string): {
-  returnTo: string;
-  flow: 'signin' | 'gmail';
-  includeGmail: boolean;
-} | null {
+export function consumeStoredGmailOAuthState(
+  state: string
+): ConsumedOAuthStateResult {
   const store = readStore();
   const now = Date.now();
   const entries = store.gmailOAuthStates ?? [];
-  const match = entries.find(
-    (entry) => entry.state === state && now - entry.createdAt <= OAUTH_STATE_TTL_MS
+  const fresh = entries.filter(
+    (entry) => now - entry.createdAt <= OAUTH_STATE_TTL_MS
   );
-  const remaining = entries.filter(
-    (entry) => entry.state !== state && now - entry.createdAt <= OAUTH_STATE_TTL_MS
+  const match = fresh.find((entry) => entry.state === state);
+
+  if (!match) {
+    if (fresh.length !== entries.length) {
+      writeStore({ ...store, gmailOAuthStates: fresh });
+    }
+    return { status: 'missing' };
+  }
+
+  if (match.consumed) {
+    if (fresh.length !== entries.length) {
+      writeStore({ ...store, gmailOAuthStates: fresh });
+    }
+    return { status: 'consumed' };
+  }
+
+  const nextStates = fresh.map((entry) =>
+    entry.state === state ? { ...entry, consumed: true } : entry
   );
-  writeStore({ ...store, gmailOAuthStates: remaining });
-  return match
-    ? {
-        returnTo: match.returnTo,
-        flow: match.flow ?? 'gmail',
-        includeGmail: match.includeGmail ?? true,
-      }
-    : null;
+  writeStore({ ...store, gmailOAuthStates: nextStates });
+
+  return {
+    status: 'valid',
+    returnTo: match.returnTo,
+    flow: match.flow ?? 'gmail',
+    includeGmail: match.includeGmail ?? true,
+  };
 }
 
 export function getEmailOtpRateTimestamps(
@@ -382,16 +424,19 @@ export function recordEmailOtpSend(
   const store = readStore();
   const normalized = email.trim().toLowerCase();
   const nextLimits: EmailOtpRateLimitEntry[] = [];
+  let currentTs: number[] = [];
 
   for (const item of store.emailOtpRateLimits ?? []) {
-    if (item.email === normalized) continue;
     const activeTs = item.timestamps.filter((ts) => now - ts <= windowMs);
+    if (item.email === normalized) {
+      currentTs = activeTs;
+      continue;
+    }
     if (activeTs.length > 0) {
       nextLimits.push({ email: item.email, timestamps: activeTs });
     }
   }
 
-  const currentTs = getEmailOtpRateTimestamps(normalized, windowMs);
   nextLimits.push({
     email: normalized,
     timestamps: [...currentTs, now].slice(-20),
@@ -406,15 +451,21 @@ export function recordEmailOtpSend(
 export function saveEmailOtpChallenge(entry: EmailOtpChallengeEntry): void {
   const store = readStore();
   const now = Date.now();
-  const fresh = (store.emailOtpChallenges ?? []).filter(
-    (item) =>
-      now - item.expiresAt <= OTP_CHALLENGE_RETENTION_MS &&
-      item.challengeId !== entry.challengeId &&
-      !(item.email === entry.email && !item.consumed)
-  );
+  const normalizedEmail = entry.email.trim().toLowerCase();
+  const fresh = (store.emailOtpChallenges ?? [])
+    .filter(
+      (item) =>
+        now - item.expiresAt <= OTP_CHALLENGE_RETENTION_MS &&
+        item.challengeId !== entry.challengeId
+    )
+    .map((item) =>
+      item.email === normalizedEmail && !item.consumed
+        ? { ...item, consumed: true, consumedReason: 'superseded' as const }
+        : item
+    );
   writeStore({
     ...store,
-    emailOtpChallenges: [...fresh.slice(-199), entry],
+    emailOtpChallenges: [...fresh.slice(-199), { ...entry, email: normalizedEmail }],
   });
 }
 
@@ -453,13 +504,20 @@ export function incrementEmailOtpAttempts(
   return updatedEntry;
 }
 
-export function consumeEmailOtpChallenge(challengeId: string): void {
+export function consumeEmailOtpChallenge(
+  challengeId: string,
+  reason: OtpConsumedReason = 'used'
+): void {
   const store = readStore();
   let changed = false;
   const nextChallenges = (store.emailOtpChallenges ?? []).map((item) => {
     if (item.challengeId !== challengeId) return item;
     changed = true;
-    return { ...item, consumed: true };
+    return {
+      ...item,
+      consumed: true,
+      consumedReason: item.consumedReason ?? reason,
+    };
   });
   if (changed) {
     writeStore({ ...store, emailOtpChallenges: nextChallenges });
