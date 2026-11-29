@@ -1,6 +1,8 @@
 import {
+  DEFAULT_RADAR_PREFERENCES,
   markdownToPlainText,
   normalizePacketStatus,
+  normalizeRadarPreferences,
   type ApplicationPacket,
   type AuthSessionState,
   type CandidateProfile,
@@ -15,7 +17,20 @@ import {
   type IngestProfileResponse,
   type JobIntakeRequest,
   type ParsedJobPost,
+  type RadarDigestResponse,
+  type RadarJobRecord,
+  type RadarNotification,
+  type RadarPreferences,
+  type RadarQueueItem,
+  type RadarScanRequest,
+  type RadarScanResponse,
+  type RadarScanSummary,
+  type RadarStateResponse,
+  type SendEmailOtpResponse,
   type UpdateApplicationRequest,
+  type UpdateRadarJobRequest,
+  type VerifyEmailOtpRequest,
+  type VerifyEmailOtpResponse,
 } from '@jobcraft/shared';
 import { brandConfig } from './brand';
 import { EntitlementError, isEntitlementError } from './entitlements';
@@ -23,11 +38,18 @@ import { EntitlementError, isEntitlementError } from './entitlements';
 const API_BASE = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '') || '';
 
 const PREFIX = brandConfig.storagePrefix;
-const DEFAULT_SCOPE = 'demo';
+const DEFAULT_SCOPE = 'default';
 let activeScope = DEFAULT_SCOPE;
 
 export const WORKSPACE_UPDATED_EVENT = `${PREFIX}:workspace-updated`;
 export const AUTH_UPDATED_EVENT = `${PREFIX}:auth-updated`;
+export const RADAR_UPDATED_EVENT = `${PREFIX}:radar-updated`;
+export const OPEN_AUTH_MODAL_EVENT = `${PREFIX}:open-auth-modal`;
+
+export function requestOpenAuthModal(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(OPEN_AUTH_MODAL_EVENT));
+}
 
 function sanitizeScope(scope: string): string {
   const cleaned = scope
@@ -85,6 +107,11 @@ function emitWorkspaceUpdate(): void {
 function emitAuthUpdate(): void {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(new CustomEvent(AUTH_UPDATED_EVENT));
+}
+
+export function emitRadarUpdate(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(RADAR_UPDATED_EVENT));
 }
 
 function readLocal<T>(suffix: string, fallback: T): T {
@@ -162,6 +189,9 @@ export interface WorkspaceSummary {
   hasProfile: boolean;
   skillsCount: number;
   packetsCount: number;
+  eligibleRadarCount: number;
+  appliedRadarCount: number;
+  unreadAlertsCount: number;
 }
 
 export function readWorkspaceSummary(): WorkspaceSummary {
@@ -171,16 +201,30 @@ export function readWorkspaceSummary(): WorkspaceSummary {
       hasProfile: false,
       skillsCount: 0,
       packetsCount: 0,
+      eligibleRadarCount: 0,
+      appliedRadarCount: 0,
+      unreadAlertsCount: 0,
     };
   }
   const profile = readLocal<CandidateProfile | null>('profile', null);
   const jobs = readLocal<ParsedJobPost[]>('jobs', []);
   const apps = readLocal<ApplicationPacket[]>('applications', []);
+  const radarJobs = readLocal<RadarJobRecord[]>('radar_jobs', []);
+  const notifications = readLocal<RadarNotification[]>('radar_notifications', []);
   return {
     jobsCount: Array.isArray(jobs) ? jobs.filter((j) => Boolean(j.rawText)).length : 0,
     hasProfile: Boolean(profile),
     skillsCount: profile?.skills?.length ?? 0,
     packetsCount: Array.isArray(apps) ? apps.length : 0,
+    eligibleRadarCount: Array.isArray(radarJobs)
+      ? radarJobs.filter((j) => j.bucket === 'eligible').length
+      : 0,
+    appliedRadarCount: Array.isArray(radarJobs)
+      ? radarJobs.filter((j) => j.bucket === 'applied').length
+      : 0,
+    unreadAlertsCount: Array.isArray(notifications)
+      ? notifications.filter((n) => !n.read).length
+      : 0,
   };
 }
 
@@ -305,6 +349,30 @@ export async function signOutAccount(): Promise<{ signedOut: boolean }> {
     timeoutMs: 8000,
   });
   setActiveWorkspaceScope(DEFAULT_SCOPE);
+  return res;
+}
+
+export async function sendEmailOtp(
+  email: string
+): Promise<SendEmailOtpResponse> {
+  return requestJson<SendEmailOtpResponse>('/api/auth/otp/send', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+    timeoutMs: 15000,
+  });
+}
+
+export async function verifyEmailOtp(
+  payload: VerifyEmailOtpRequest
+): Promise<VerifyEmailOtpResponse> {
+  const res = await requestJson<VerifyEmailOtpResponse>('/api/auth/otp/verify', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    timeoutMs: 10000,
+  });
+  if (res.session.authenticated && res.session.user) {
+    setActiveWorkspaceScope(res.session.user.id);
+  }
   return res;
 }
 
@@ -689,4 +757,400 @@ export function downloadTextFile(filename: string, content: string): void {
   anchor.click();
   anchor.remove();
   URL.revokeObjectURL(url);
+}
+
+export function readCachedRadarPreferences(): RadarPreferences {
+  const stored = readLocal<Partial<RadarPreferences> | null>('radar_preferences', null);
+  return stored ? normalizeRadarPreferences(stored) : { ...DEFAULT_RADAR_PREFERENCES };
+}
+
+export function readCachedRadarJobs(): RadarJobRecord[] {
+  const list = readLocal<RadarJobRecord[]>('radar_jobs', []);
+  return Array.isArray(list) ? list : [];
+}
+
+export function readCachedRadarQueue(): RadarQueueItem[] {
+  const list = readLocal<RadarQueueItem[]>('radar_queue', []);
+  return Array.isArray(list) ? list : [];
+}
+
+export function readCachedRadarNotifications(): RadarNotification[] {
+  const list = readLocal<RadarNotification[]>('radar_notifications', []);
+  return Array.isArray(list) ? list : [];
+}
+
+export function readCachedLastRadarScan(): RadarScanSummary | null {
+  return readLocal<RadarScanSummary | null>('radar_last_scan', null);
+}
+
+function mergeRadarJobsLists(
+  serverJobs: RadarJobRecord[],
+  localJobs: RadarJobRecord[]
+): RadarJobRecord[] {
+  const map = new Map<string, RadarJobRecord>();
+  for (const job of serverJobs) {
+    if (job && job.fingerprint) map.set(job.fingerprint, job);
+  }
+  for (const localJob of localJobs) {
+    if (!localJob || !localJob.fingerprint) continue;
+    const existing = map.get(localJob.fingerprint);
+    if (
+      !existing ||
+      (localJob.bucket === 'applied' && existing.bucket !== 'applied') ||
+      parseTimestamp(localJob.scannedAt) > parseTimestamp(existing.scannedAt)
+    ) {
+      map.set(localJob.fingerprint, localJob);
+    }
+  }
+  return Array.from(map.values());
+}
+
+function mergeRadarNotifications(
+  serverNotifs: RadarNotification[],
+  localNotifs: RadarNotification[]
+): RadarNotification[] {
+  const map = new Map<string, RadarNotification>();
+  for (const n of serverNotifs) {
+    map.set(n.jobId, n);
+  }
+  for (const n of localNotifs) {
+    const existing = map.get(n.jobId);
+    if (!existing) {
+      map.set(n.jobId, n);
+    } else if (n.read && !existing.read) {
+      map.set(n.jobId, { ...existing, read: true });
+    }
+  }
+  return Array.from(map.values())
+    .sort((a, b) => parseTimestamp(b.createdAt) - parseTimestamp(a.createdAt))
+    .slice(0, 60);
+}
+
+export async function fetchRadarState(): Promise<RadarStateResponse> {
+  const localPrefs = readCachedRadarPreferences();
+  const localJobs = readCachedRadarJobs();
+  const localQueue = readCachedRadarQueue();
+  const localNotifs = readCachedRadarNotifications();
+  const localScan = readCachedLastRadarScan();
+
+  try {
+    const data = await requestJson<RadarStateResponse>('/api/radar/state', {
+      timeoutMs: 8000,
+    });
+    const mergedPrefs =
+      parseTimestamp(localPrefs.updatedAt) > parseTimestamp(data.preferences.updatedAt)
+        ? localPrefs
+        : data.preferences;
+    const mergedJobs = mergeRadarJobsLists(data.jobs, localJobs);
+    const queueMap = new Map<string, RadarQueueItem>();
+    for (const q of [...data.queue, ...localQueue]) {
+      if (q?.id && !queueMap.has(q.id)) queueMap.set(q.id, q);
+    }
+    const mergedQueue = Array.from(queueMap.values());
+    const mergedNotifs = mergeRadarNotifications(data.notifications, localNotifs);
+    const mergedScan =
+      data.lastScan &&
+      (!localScan ||
+        parseTimestamp(data.lastScan.scannedAt) >= parseTimestamp(localScan.scannedAt))
+        ? data.lastScan
+        : localScan ?? data.lastScan;
+
+    writeLocal('radar_preferences', mergedPrefs);
+    writeLocal('radar_jobs', mergedJobs);
+    writeLocal('radar_queue', mergedQueue);
+    writeLocal('radar_notifications', mergedNotifs);
+    if (mergedScan) writeLocal('radar_last_scan', mergedScan);
+    emitWorkspaceUpdate();
+    emitRadarUpdate();
+
+    return {
+      preferences: mergedPrefs,
+      jobs: mergedJobs,
+      queue: mergedQueue,
+      notifications: mergedNotifs,
+      lastScan: mergedScan,
+    };
+  } catch {
+    return {
+      preferences: localPrefs,
+      jobs: localJobs,
+      queue: localQueue,
+      notifications: localNotifs,
+      lastScan: localScan,
+    };
+  }
+}
+
+export async function saveRadarPreferences(
+  prefs: Partial<RadarPreferences>
+): Promise<RadarPreferences> {
+  const mergedLocal = normalizeRadarPreferences({
+    ...readCachedRadarPreferences(),
+    ...prefs,
+    updatedAt: new Date().toISOString(),
+  });
+  writeLocal('radar_preferences', mergedLocal);
+  emitRadarUpdate();
+
+  try {
+    const res = await requestJson<{ preferences: RadarPreferences }>(
+      '/api/radar/preferences',
+      {
+        method: 'PUT',
+        body: JSON.stringify(mergedLocal),
+        timeoutMs: 8000,
+      }
+    );
+    writeLocal('radar_preferences', res.preferences);
+    emitRadarUpdate();
+    return res.preferences;
+  } catch (error) {
+    if (isEntitlementError(error)) throw error;
+    return mergedLocal;
+  }
+}
+
+export async function addRadarQueueItem(payload: {
+  kind: 'jd' | 'url';
+  label?: string;
+  sourceUrl?: string;
+  pastedText?: string;
+}): Promise<RadarQueueItem[]> {
+  const res = await requestJson<{ queue: RadarQueueItem[] }>('/api/radar/queue', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    timeoutMs: 8000,
+  });
+  const local = readCachedRadarQueue();
+  const map = new Map<string, RadarQueueItem>();
+  for (const q of [...res.queue, ...local]) {
+    if (q?.id && !map.has(q.id)) map.set(q.id, q);
+  }
+  const merged = Array.from(map.values()).slice(0, 40);
+  writeLocal('radar_queue', merged);
+  emitRadarUpdate();
+  return merged;
+}
+
+export async function removeRadarQueueItem(id: string): Promise<RadarQueueItem[]> {
+  const nextLocal = readCachedRadarQueue().filter((q) => q.id !== id);
+  writeLocal('radar_queue', nextLocal);
+  emitRadarUpdate();
+  try {
+    await requestJson<{ deleted: boolean }>(`/api/radar/queue/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      timeoutMs: 8000,
+    });
+  } catch {
+    // ignore if cold serverless instance didn't have queue item
+  }
+  return nextLocal;
+}
+
+export async function triggerRadarScan(
+  options?: Partial<RadarScanRequest>
+): Promise<RadarScanResponse> {
+  const cachedProfile = readLocal<CandidateProfile | null>('profile', null);
+  const cachedPrefs = readCachedRadarPreferences();
+  const cachedQueue = readCachedRadarQueue();
+  const cachedJobs = readCachedRadarJobs();
+
+  const body: RadarScanRequest = {
+    profile: options?.profile ?? cachedProfile ?? undefined,
+    preferences: options?.preferences ?? cachedPrefs,
+    queue: options?.queue ?? cachedQueue,
+    existingJobs: options?.existingJobs ?? cachedJobs,
+    includeSavedIntakeJobs: options?.includeSavedIntakeJobs ?? true,
+  };
+
+  const result = await requestJson<RadarScanResponse>('/api/radar/scan', {
+    method: 'POST',
+    body: JSON.stringify(body),
+    timeoutMs: 45000,
+  });
+
+  writeLocal('radar_preferences', result.preferences);
+  writeLocal('radar_jobs', result.jobs);
+  writeLocal('radar_queue', result.queue);
+  writeLocal('radar_notifications', result.notifications);
+  writeLocal('radar_last_scan', result.summary);
+
+  if (Array.isArray(result.packets) && result.packets.length > 0) {
+    const existingApps = readLocal<ApplicationPacket[]>('applications', []);
+    const map = new Map<string, ApplicationPacket>();
+    for (const p of result.packets) map.set(p.id, p);
+    for (const p of existingApps) {
+      const cur = map.get(p.id);
+      if (!cur || parseTimestamp(p.updatedAt) > parseTimestamp(cur.updatedAt)) {
+        map.set(p.id, p);
+      }
+    }
+    writeLocal(
+      'applications',
+      Array.from(map.values())
+        .sort((a, b) => parseTimestamp(b.updatedAt) - parseTimestamp(a.updatedAt))
+        .slice(0, 80)
+    );
+  }
+
+  emitWorkspaceUpdate();
+  emitRadarUpdate();
+  return result;
+}
+
+export async function updateRadarJob(
+  id: string,
+  payload: UpdateRadarJobRequest
+): Promise<RadarJobRecord> {
+  const current = readCachedRadarJobs();
+  const localMatch = current.find((j) => j.id === id);
+
+  let updated: RadarJobRecord;
+  try {
+    updated = await requestJson<RadarJobRecord>(
+      `/api/radar/jobs/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          ...payload,
+          job: payload.job ?? localMatch,
+        }),
+        timeoutMs: 12000,
+      }
+    );
+  } catch (error) {
+    if (isEntitlementError(error) || !localMatch) throw error;
+    const now = new Date().toISOString();
+    const nextBucket = payload.bucket ?? localMatch.bucket;
+    updated = {
+      ...localMatch,
+      bucket: nextBucket,
+      actionStatus:
+        payload.actionStatus ??
+        (nextBucket === 'applied'
+          ? 'applied'
+          : nextBucket === 'filtered'
+            ? 'filtered_out'
+            : localMatch.actionStatus),
+      appliedAt:
+        nextBucket === 'applied'
+          ? payload.appliedAt ?? localMatch.appliedAt ?? now
+          : localMatch.appliedAt,
+      followUpStatus: payload.followUpStatus ?? localMatch.followUpStatus,
+      followUpDate: payload.followUpDate ?? localMatch.followUpDate,
+      followUpNotes: payload.followUpNotes ?? localMatch.followUpNotes,
+    };
+  }
+
+  const nextJobs = current.some((j) => j.id === updated.id)
+    ? current.map((j) => (j.id === updated.id ? updated : j))
+    : [updated, ...current];
+  writeLocal('radar_jobs', nextJobs);
+
+  if (updated.packetId) {
+    const apps = readLocal<ApplicationPacket[]>('applications', []);
+    const nextApps = apps.map((pkt) => {
+      if (pkt.id !== updated.packetId) return pkt;
+      return {
+        ...pkt,
+        status:
+          updated.bucket === 'applied'
+            ? updated.followUpStatus === 'follow_up_due'
+              ? ('follow_up_due' as const)
+              : ('applied' as const)
+            : pkt.status,
+        appliedAt: updated.appliedAt ?? pkt.appliedAt,
+        followUpDate: updated.followUpDate ?? pkt.followUpDate,
+        followUpNotes: updated.followUpNotes ?? pkt.followUpNotes,
+      };
+    });
+    writeLocal('applications', nextApps);
+  }
+
+  emitWorkspaceUpdate();
+  emitRadarUpdate();
+  return updated;
+}
+
+export async function generateRadarJobKit(
+  id: string,
+  jobFallback?: RadarJobRecord
+): Promise<{ job: RadarJobRecord; packet: ApplicationPacket }> {
+  const cachedProfile = readLocal<CandidateProfile | null>('profile', null);
+  const current = readCachedRadarJobs();
+  const localMatch = jobFallback ?? current.find((j) => j.id === id);
+
+  const res = await requestJson<{ job: RadarJobRecord; packet: ApplicationPacket }>(
+    `/api/radar/jobs/${encodeURIComponent(id)}/kit`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        job: localMatch,
+        profile: cachedProfile ?? undefined,
+      }),
+      timeoutMs: 30000,
+    }
+  );
+
+  const nextJobs = current.some((j) => j.id === res.job.id)
+    ? current.map((j) => (j.id === res.job.id ? res.job : j))
+    : [res.job, ...current];
+  writeLocal('radar_jobs', nextJobs);
+
+  const existingApps = readLocal<ApplicationPacket[]>('applications', []);
+  writeLocal(
+    'applications',
+    [res.packet, ...existingApps.filter((a) => a.id !== res.packet.id)].slice(0, 80)
+  );
+  saveActivePacketId(res.packet.id);
+  emitWorkspaceUpdate();
+  emitRadarUpdate();
+  return res;
+}
+
+export async function markRadarNotificationsRead(
+  ids?: string[]
+): Promise<RadarNotification[]> {
+  const current = readCachedRadarNotifications();
+  const idSet = ids && ids.length > 0 ? new Set(ids) : null;
+  const optimistic = current.map((n) =>
+    !idSet || idSet.has(n.id) ? { ...n, read: true } : n
+  );
+  writeLocal('radar_notifications', optimistic);
+  emitWorkspaceUpdate();
+  emitRadarUpdate();
+
+  try {
+    const res = await requestJson<{ notifications: RadarNotification[] }>(
+      '/api/radar/notifications',
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ ids }),
+        timeoutMs: 8000,
+      }
+    );
+    const merged = mergeRadarNotifications(res.notifications, optimistic);
+    writeLocal('radar_notifications', merged);
+    emitWorkspaceUpdate();
+    emitRadarUpdate();
+    return merged;
+  } catch {
+    return optimistic;
+  }
+}
+
+export async function createRadarDigestDraft(): Promise<RadarDigestResponse> {
+  const cachedProfile = readLocal<CandidateProfile | null>('profile', null);
+  const cachedJobs = readCachedRadarJobs();
+  const cachedNotifs = readCachedRadarNotifications();
+
+  return requestJson<RadarDigestResponse>('/api/radar/notifications/digest', {
+    method: 'POST',
+    body: JSON.stringify({
+      jobs: cachedJobs,
+      notifications: cachedNotifs,
+      profile: cachedProfile ?? undefined,
+    }),
+    timeoutMs: 15000,
+  });
 }

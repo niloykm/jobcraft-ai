@@ -5,9 +5,10 @@ export type EntitlementFeature =
   | 'packet_export_pdf'
   | 'packet_export_latex'
   | 'gmail_draft'
-  | 'ai_generation';
+  | 'ai_generation'
+  | 'radar_scan';
 
-export type EntitlementMode = 'open' | 'header_gate';
+export type EntitlementMode = 'open' | 'auth_required' | 'header_gate';
 
 export interface EntitlementUserContext {
   userId?: string;
@@ -15,7 +16,7 @@ export interface EntitlementUserContext {
   plan?: string;
   email?: string;
   name?: string;
-  provider?: 'google' | 'demo' | 'header';
+  provider?: 'google' | 'email_otp' | 'header';
   roles?: string[];
   features?: string[];
 }
@@ -51,6 +52,7 @@ const FEATURE_LABELS: Record<EntitlementFeature, string> = {
   packet_export_latex: 'LaTeX export',
   gmail_draft: 'Gmail draft sync',
   ai_generation: 'AI-assisted tailoring',
+  radar_scan: 'job radar scanning',
 };
 
 export function normalizeHeaderReader(
@@ -76,15 +78,21 @@ export function normalizeHeaderReader(
  * Creates the built-in entitlement provider.
  *
  * - `mode: 'open'` (default): allows all features without requiring upstream auth/billing headers.
+ * - `mode: 'auth_required'`: requires a signed-in user (Google, Email OTP, or header context).
  * - `mode: 'header_gate'`: expects an upstream reverse proxy, API gateway, or Next.js middleware
- *   to inject `x-tenant-user-id` (or `x-user-id`) and optional `x-entitlement-plan` / `x-entitlement-features`.
+ *   to inject `x-tenant-user-id` (or `x-user-id`) and optional `x-entitlement-plan` / `x-entitlement-features`,
+ *   or an authenticated user session.
  */
 export function createDefaultEntitlementProvider(options?: {
   mode?: EntitlementMode;
   upgradeUrl?: string;
 }): EntitlementProvider {
   const mode: EntitlementMode =
-    options?.mode === 'header_gate' ? 'header_gate' : 'open';
+    options?.mode === 'header_gate'
+      ? 'header_gate'
+      : options?.mode === 'auth_required'
+        ? 'auth_required'
+        : 'open';
   const upgradeUrl = options?.upgradeUrl?.trim() || undefined;
 
   return {
@@ -135,6 +143,10 @@ export function createDefaultEntitlementProvider(options?: {
           reason: `Sign in to access ${FEATURE_LABELS[feature]}.`,
           upgradeUrl,
         };
+      }
+
+      if (mode === 'auth_required') {
+        return { allowed: true, feature };
       }
 
       if (user.features && user.features.length > 0) {

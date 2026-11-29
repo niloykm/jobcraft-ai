@@ -1,14 +1,21 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { Injectable } from '@nestjs/common';
-import type {
-  ApplicationPacket,
-  CandidateProfile,
-  GmailOAuthTokens,
-  ParsedJobPost,
+import {
+  DEFAULT_RADAR_PREFERENCES,
+  normalizeRadarPreferences,
+  type ApplicationPacket,
+  type CandidateProfile,
+  type GmailOAuthTokens,
+  type ParsedJobPost,
+  type RadarJobRecord,
+  type RadarNotification,
+  type RadarPreferences,
+  type RadarQueueItem,
+  type RadarScanSummary,
 } from '@jobcraft/shared';
 
-export const DEFAULT_WORKSPACE_KEY = 'demo';
+export const DEFAULT_WORKSPACE_KEY = 'default';
 
 interface GmailOAuthStateEntry {
   state: string;
@@ -18,11 +25,32 @@ interface GmailOAuthStateEntry {
   createdAt: number;
 }
 
+export interface EmailOtpChallengeEntry {
+  challengeId: string;
+  email: string;
+  salt: string;
+  codeHash: string;
+  expiresAt: number;
+  issuedAt: number;
+  attempts: number;
+  consumed?: boolean;
+}
+
+export interface EmailOtpRateLimitEntry {
+  email: string;
+  timestamps: number[];
+}
+
 interface WorkspaceData {
   profile: CandidateProfile | null;
   jobs: ParsedJobPost[];
   applications: ApplicationPacket[];
   gmailTokens?: GmailOAuthTokens | null;
+  radarPreferences?: RadarPreferences | null;
+  radarJobs?: RadarJobRecord[];
+  radarQueue?: RadarQueueItem[];
+  radarNotifications?: RadarNotification[];
+  lastRadarScan?: RadarScanSummary | null;
 }
 
 interface StoreData {
@@ -32,9 +60,12 @@ interface StoreData {
   applications?: ApplicationPacket[];
   gmailTokens?: GmailOAuthTokens | null;
   gmailOAuthStates?: GmailOAuthStateEntry[];
+  emailOtpChallenges?: EmailOtpChallengeEntry[];
+  emailOtpRateLimits?: EmailOtpRateLimitEntry[];
 }
 
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+const OTP_CHALLENGE_RETENTION_MS = 20 * 60 * 1000;
 
 function emptyWorkspace(): WorkspaceData {
   return {
@@ -42,6 +73,11 @@ function emptyWorkspace(): WorkspaceData {
     jobs: [],
     applications: [],
     gmailTokens: null,
+    radarPreferences: null,
+    radarJobs: [],
+    radarQueue: [],
+    radarNotifications: [],
+    lastRadarScan: null,
   };
 }
 
@@ -50,6 +86,8 @@ const DEFAULT_STORE: StoreData = {
     [DEFAULT_WORKSPACE_KEY]: emptyWorkspace(),
   },
   gmailOAuthStates: [],
+  emailOtpChallenges: [],
+  emailOtpRateLimits: [],
 };
 
 function sanitizeWorkspaceKey(raw?: string): string {
@@ -83,11 +121,20 @@ export class StorageService {
     if (parsed.workspaces && typeof parsed.workspaces === 'object') {
       for (const [key, ws] of Object.entries(parsed.workspaces)) {
         if (!ws || typeof ws !== 'object') continue;
-        workspaces[key] = {
+        const targetKey = key === 'demo' ? DEFAULT_WORKSPACE_KEY : key;
+        if (key === 'demo' && workspaces[DEFAULT_WORKSPACE_KEY]) continue;
+        workspaces[targetKey] = {
           profile: ws.profile ?? null,
           jobs: Array.isArray(ws.jobs) ? ws.jobs : [],
           applications: Array.isArray(ws.applications) ? ws.applications : [],
           gmailTokens: ws.gmailTokens ?? null,
+          radarPreferences: ws.radarPreferences ?? null,
+          radarJobs: Array.isArray(ws.radarJobs) ? ws.radarJobs : [],
+          radarQueue: Array.isArray(ws.radarQueue) ? ws.radarQueue : [],
+          radarNotifications: Array.isArray(ws.radarNotifications)
+            ? ws.radarNotifications
+            : [],
+          lastRadarScan: ws.lastRadarScan ?? null,
         };
       }
     }
@@ -100,6 +147,11 @@ export class StorageService {
           ? parsed.applications
           : [],
         gmailTokens: parsed.gmailTokens ?? null,
+        radarPreferences: null,
+        radarJobs: [],
+        radarQueue: [],
+        radarNotifications: [],
+        lastRadarScan: null,
       };
     }
 
@@ -107,6 +159,12 @@ export class StorageService {
       workspaces,
       gmailOAuthStates: Array.isArray(parsed.gmailOAuthStates)
         ? parsed.gmailOAuthStates
+        : [],
+      emailOtpChallenges: Array.isArray(parsed.emailOtpChallenges)
+        ? parsed.emailOtpChallenges
+        : [],
+      emailOtpRateLimits: Array.isArray(parsed.emailOtpRateLimits)
+        ? parsed.emailOtpRateLimits
         : [],
     };
   }
@@ -218,7 +276,7 @@ export class StorageService {
       applications: [
         packet,
         ...ws.applications.filter((item) => item.id !== packet.id),
-      ].slice(0, 50),
+      ].slice(0, 80),
     }));
     return packet;
   }
@@ -289,5 +347,223 @@ export class StorageService {
           includeGmail: match.includeGmail ?? true,
         }
       : null;
+  }
+
+  getEmailOtpRateTimestamps(email: string, windowMs: number): number[] {
+    const store = this.readStore();
+    const now = Date.now();
+    const normalized = email.trim().toLowerCase();
+    const entry = (store.emailOtpRateLimits ?? []).find(
+      (item) => item.email === normalized
+    );
+    if (!entry) return [];
+    return entry.timestamps.filter((ts) => now - ts <= windowMs);
+  }
+
+  recordEmailOtpSend(email: string, now: number, windowMs: number): void {
+    const store = this.readStore();
+    const normalized = email.trim().toLowerCase();
+    const nextLimits: EmailOtpRateLimitEntry[] = [];
+
+    for (const item of store.emailOtpRateLimits ?? []) {
+      if (item.email === normalized) continue;
+      const activeTs = item.timestamps.filter((ts) => now - ts <= windowMs);
+      if (activeTs.length > 0) {
+        nextLimits.push({ email: item.email, timestamps: activeTs });
+      }
+    }
+
+    const currentTs = this.getEmailOtpRateTimestamps(normalized, windowMs);
+    nextLimits.push({
+      email: normalized,
+      timestamps: [...currentTs, now].slice(-20),
+    });
+
+    store.emailOtpRateLimits = nextLimits.slice(-200);
+    this.writeStore(store);
+  }
+
+  saveEmailOtpChallenge(entry: EmailOtpChallengeEntry): void {
+    const store = this.readStore();
+    const now = Date.now();
+    const fresh = (store.emailOtpChallenges ?? []).filter(
+      (item) =>
+        now - item.expiresAt <= OTP_CHALLENGE_RETENTION_MS &&
+        item.challengeId !== entry.challengeId &&
+        !(item.email === entry.email && !item.consumed)
+    );
+    store.emailOtpChallenges = [...fresh.slice(-199), entry];
+    this.writeStore(store);
+  }
+
+  getEmailOtpChallenge(
+    email: string,
+    challengeId?: string
+  ): EmailOtpChallengeEntry | null {
+    const store = this.readStore();
+    const normalized = email.trim().toLowerCase();
+    const challenges = store.emailOtpChallenges ?? [];
+    if (challengeId) {
+      const exact = challenges.find(
+        (item) => item.challengeId === challengeId && item.email === normalized
+      );
+      if (exact) return exact;
+    }
+    const byEmail = challenges
+      .filter((item) => item.email === normalized && !item.consumed)
+      .sort((a, b) => b.issuedAt - a.issuedAt);
+    return byEmail[0] ?? null;
+  }
+
+  incrementEmailOtpAttempts(
+    challengeId: string
+  ): EmailOtpChallengeEntry | null {
+    const store = this.readStore();
+    let updatedEntry: EmailOtpChallengeEntry | null = null;
+    store.emailOtpChallenges = (store.emailOtpChallenges ?? []).map((item) => {
+      if (item.challengeId !== challengeId) return item;
+      updatedEntry = { ...item, attempts: item.attempts + 1 };
+      return updatedEntry;
+    });
+    if (updatedEntry) {
+      this.writeStore(store);
+    }
+    return updatedEntry;
+  }
+
+  consumeEmailOtpChallenge(challengeId: string): void {
+    const store = this.readStore();
+    let changed = false;
+    store.emailOtpChallenges = (store.emailOtpChallenges ?? []).map((item) => {
+      if (item.challengeId !== challengeId) return item;
+      changed = true;
+      return { ...item, consumed: true };
+    });
+    if (changed) {
+      this.writeStore(store);
+    }
+  }
+
+  getRadarPreferences(workspaceKey = DEFAULT_WORKSPACE_KEY): RadarPreferences {
+    const raw = this.getWorkspace(this.readStore(), workspaceKey).radarPreferences;
+    return raw ? normalizeRadarPreferences(raw) : { ...DEFAULT_RADAR_PREFERENCES };
+  }
+
+  saveRadarPreferences(
+    prefs: Partial<RadarPreferences>,
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): RadarPreferences {
+    const normalized = normalizeRadarPreferences({
+      ...this.getRadarPreferences(workspaceKey),
+      ...prefs,
+      updatedAt: new Date().toISOString(),
+    });
+    this.updateWorkspace(workspaceKey, (ws) => ({
+      ...ws,
+      radarPreferences: normalized,
+    }));
+    return normalized;
+  }
+
+  getRadarJobs(workspaceKey = DEFAULT_WORKSPACE_KEY): RadarJobRecord[] {
+    return this.getWorkspace(this.readStore(), workspaceKey).radarJobs ?? [];
+  }
+
+  getRadarJobById(
+    id: string,
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): RadarJobRecord | undefined {
+    return this.getRadarJobs(workspaceKey).find((j) => j.id === id);
+  }
+
+  private capRadarJobsPreservingApplied(jobs: RadarJobRecord[]): RadarJobRecord[] {
+    const applied = jobs.filter((j) => j.bucket === 'applied');
+    const nonApplied = jobs.filter((j) => j.bucket !== 'applied');
+    const remainingSlots = Math.max(20, 120 - applied.length);
+    return [...applied, ...nonApplied.slice(0, remainingSlots)];
+  }
+
+  saveRadarJobs(
+    jobs: RadarJobRecord[],
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): RadarJobRecord[] {
+    const capped = this.capRadarJobsPreservingApplied(jobs);
+    this.updateWorkspace(workspaceKey, (ws) => ({
+      ...ws,
+      radarJobs: capped,
+    }));
+    return capped;
+  }
+
+  upsertRadarJob(
+    job: RadarJobRecord,
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): RadarJobRecord {
+    this.updateWorkspace(workspaceKey, (ws) => {
+      const current = ws.radarJobs ?? [];
+      const next = this.capRadarJobsPreservingApplied([
+        job,
+        ...current.filter(
+          (item) => item.id !== job.id && item.fingerprint !== job.fingerprint
+        ),
+      ]);
+      return { ...ws, radarJobs: next };
+    });
+    return job;
+  }
+
+  getRadarQueue(workspaceKey = DEFAULT_WORKSPACE_KEY): RadarQueueItem[] {
+    return this.getWorkspace(this.readStore(), workspaceKey).radarQueue ?? [];
+  }
+
+  saveRadarQueue(
+    queue: RadarQueueItem[],
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): RadarQueueItem[] {
+    const capped = queue.slice(0, 40);
+    this.updateWorkspace(workspaceKey, (ws) => ({
+      ...ws,
+      radarQueue: capped,
+    }));
+    return capped;
+  }
+
+  getRadarNotifications(
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): RadarNotification[] {
+    return (
+      this.getWorkspace(this.readStore(), workspaceKey).radarNotifications ?? []
+    );
+  }
+
+  saveRadarNotifications(
+    notifications: RadarNotification[],
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): RadarNotification[] {
+    const capped = notifications.slice(0, 60);
+    this.updateWorkspace(workspaceKey, (ws) => ({
+      ...ws,
+      radarNotifications: capped,
+    }));
+    return capped;
+  }
+
+  getLastRadarScan(
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): RadarScanSummary | null {
+    return (
+      this.getWorkspace(this.readStore(), workspaceKey).lastRadarScan ?? null
+    );
+  }
+
+  saveLastRadarScan(
+    summary: RadarScanSummary,
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): RadarScanSummary {
+    this.updateWorkspace(workspaceKey, (ws) => ({
+      ...ws,
+      lastRadarScan: summary,
+    }));
+    return summary;
   }
 }

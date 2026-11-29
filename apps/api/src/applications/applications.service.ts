@@ -105,6 +105,12 @@ export class ApplicationsService {
         : existing.status;
     const statusChanged =
       dto.status !== undefined && nextStatus !== existing.status;
+    const nextAppliedAt =
+      dto.appliedAt !== undefined
+        ? dto.appliedAt.trim() || undefined
+        : nextStatus === 'applied' && !existing.appliedAt
+          ? now
+          : existing.appliedAt;
 
     const updated: ApplicationPacket = {
       ...existing,
@@ -136,10 +142,42 @@ export class ApplicationsService {
         dto.lastGmailDraftedAt !== undefined
           ? dto.lastGmailDraftedAt.trim() || undefined
           : existing.lastGmailDraftedAt,
+      appliedAt: nextAppliedAt,
       updatedAt: now,
     };
 
-    return this.storage.saveApplication(updated, workspaceKey);
+    const saved = this.storage.saveApplication(updated, workspaceKey);
+    const linkedRadar = this.storage
+      .getRadarJobs(workspaceKey)
+      .find((j) => j.packetId === saved.id || j.id === saved.radarJobId);
+    if (linkedRadar) {
+      const isApplied =
+        saved.status === 'applied' || saved.status === 'follow_up_due';
+      this.storage.upsertRadarJob(
+        {
+          ...linkedRadar,
+          bucket: isApplied ? 'applied' : linkedRadar.bucket,
+          actionStatus: isApplied
+            ? 'applied'
+            : saved.status === 'gmail_drafted'
+              ? 'gmail_draft_ready'
+              : linkedRadar.actionStatus,
+          appliedAt: isApplied ? (saved.appliedAt ?? now) : linkedRadar.appliedAt,
+          followUpStatus:
+            saved.status === 'follow_up_due'
+              ? 'follow_up_due'
+              : linkedRadar.followUpStatus,
+          followUpDate: saved.followUpDate ?? linkedRadar.followUpDate,
+          followUpNotes: saved.followUpNotes ?? linkedRadar.followUpNotes,
+          resumeSnapshotMarkdown: saved.tailoredMarkdown,
+          gmailDraftUrl: saved.lastGmailDraftUrl ?? linkedRadar.gmailDraftUrl,
+          gmailDraftedAt: saved.lastGmailDraftedAt ?? linkedRadar.gmailDraftedAt,
+        },
+        workspaceKey
+      );
+    }
+
+    return saved;
   }
 
   async createGmailDraft(
@@ -162,7 +200,14 @@ export class ApplicationsService {
 
   async generate(
     dto: GenerateApplicationRequest,
-    workspaceKey = DEFAULT_WORKSPACE_KEY
+    workspaceKey = DEFAULT_WORKSPACE_KEY,
+    options?: {
+      skipAi?: boolean;
+      aiTimeoutMs?: number;
+      radarJobId?: string;
+      sourceLabel?: string;
+      deliveryChannel?: 'gmail_draft' | 'portal';
+    }
   ): Promise<ApplicationPacket> {
     const profile = dto.profile ?? this.storage.getProfile(workspaceKey);
     if (!profile) {
@@ -201,7 +246,7 @@ export class ApplicationsService {
     let aiPayload: GeminiPacketPayload | null = null;
     const notes: string[] = [];
 
-    if (apiKey) {
+    if (apiKey && !options?.skipAi) {
       try {
         aiPayload = await this.generateWithGemini(
           apiKey,
@@ -209,7 +254,8 @@ export class ApplicationsService {
           profile,
           job,
           ats,
-          rankedProjects
+          rankedProjects,
+          options?.aiTimeoutMs ?? 14000
         );
         generationMode = 'gemini';
         modelUsed = generationModel;
@@ -347,6 +393,9 @@ export class ApplicationsService {
       groundingProof,
       diffSummary,
       interviewPrep,
+      radarJobId: options?.radarJobId,
+      sourceLabel: options?.sourceLabel,
+      deliveryChannel: options?.deliveryChannel,
     };
 
     return this.storage.saveApplication(packet, workspaceKey);
@@ -408,7 +457,8 @@ export class ApplicationsService {
     profile: CandidateProfile,
     job: ParsedJobPost,
     ats: AtsMatchBreakdown,
-    rankedProjects: VerifiedProject[]
+    rankedProjects: VerifiedProject[],
+    timeoutMs = 14000
   ): Promise<GeminiPacketPayload> {
     const ai = new GoogleGenAI({ apiKey });
     const evidence = {
@@ -469,7 +519,7 @@ export class ApplicationsService {
           temperature: 0.2,
         },
       }),
-      14000,
+      timeoutMs,
       'Gemini packet generation'
     );
 

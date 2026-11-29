@@ -650,6 +650,8 @@ export async function ingestCandidateProfile(
           .join(', ')}.`
       : '');
 
+  const now = new Date().toISOString();
+  const setAsDefault = dto.setAsDefaultMaster ?? true;
   const profile: CandidateProfile = {
     id: 'primary-candidate',
     fullName,
@@ -667,7 +669,9 @@ export async function ingestCandidateProfile(
     projects: mergedProjects,
     education: parsed.education,
     rawResumeText: resumeText || undefined,
-    updatedAt: new Date().toISOString(),
+    isDefaultMaster: setAsDefault,
+    savedAsDefaultAt: setAsDefault ? now : undefined,
+    updatedAt: now,
   };
 
   saveStoredProfile(profile, workspaceKey);

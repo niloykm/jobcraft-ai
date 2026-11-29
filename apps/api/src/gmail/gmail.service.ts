@@ -49,7 +49,9 @@ export class GmailService {
     return {
       oauthConfigured: cfg.oauthConfigured,
       connected: session.auth.gmailConnected,
-      accountEmail: session.auth.user?.email,
+      accountEmail: session.auth.gmailConnected
+        ? stored?.accountEmail || session.auth.user?.email
+        : undefined,
       scope: stored?.scope || (session.auth.gmailConnected ? GMAIL_COMPOSE_SCOPE : undefined),
       connectedAt: stored?.connectedAt,
       redirectUri: cfg.redirectUri,

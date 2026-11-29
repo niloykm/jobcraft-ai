@@ -15,14 +15,16 @@ import { resolveRequestSession } from './auth';
 
 /**
  * Resolves the active entitlement gating mode.
- * - `open` (default): all endpoints remain accessible for standalone / local evaluation.
+ * - `open` (default): all endpoints remain accessible without upstream auth/billing headers.
+ * - `auth_required`: requires an authenticated session (Google, Email OTP, or proxy headers).
  * - `header_gate`: requires upstream auth/billing proxy headers (`x-tenant-user-id` / `x-user-id`,
- *   plus optional `x-entitlement-features`) or an authenticated Google session before allowing gated mutations.
+ *   plus optional `x-entitlement-features`) or an authenticated session before allowing gated mutations.
  */
 export function getEntitlementMode(): EntitlementMode {
-  return process.env.ENTITLEMENT_MODE?.trim() === 'header_gate'
-    ? 'header_gate'
-    : 'open';
+  const raw = process.env.ENTITLEMENT_MODE?.trim();
+  if (raw === 'header_gate') return 'header_gate';
+  if (raw === 'auth_required') return 'auth_required';
+  return 'open';
 }
 
 /**
@@ -59,7 +61,7 @@ async function resolveEntitlementUser(
       userId: session.auth.user.id,
       email: session.auth.user.email,
       name: session.auth.user.name,
-      provider: 'google',
+      provider: session.auth.user.provider,
     };
   }
 

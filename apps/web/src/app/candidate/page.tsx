@@ -20,6 +20,7 @@ import {
   GraduationCap,
   Loader2,
   MapPin,
+  Radar,
   RotateCcw,
   ShieldCheck,
   Star,
@@ -178,6 +179,7 @@ export default function CandidateGroundingPage() {
         repoUrls: repoUrls.length > 0 ? repoUrls : undefined,
         fullName: effectiveFullName.trim() || undefined,
         email: effectiveEmail.trim() || undefined,
+        setAsDefaultMaster: true,
       });
 
       setProfile(response.profile);
@@ -331,13 +333,22 @@ export default function CandidateGroundingPage() {
           </button>
 
           {profile && (
-            <Link
-              href="/"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)]"
-            >
-              <span>Continue to Job Intake</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Link>
+            <>
+              <Link
+                href="/radar"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--success)]/35 bg-[var(--success-bg)] px-3 py-2 text-xs font-semibold text-[var(--success)] hover:bg-[var(--success)] hover:text-white"
+              >
+                <Radar className="h-3.5 w-3.5" />
+                <span>Default Master Active · Open Job Radar</span>
+              </Link>
+              <Link
+                href="/"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)]"
+              >
+                <span>Continue to Job Intake</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </>
           )}
         </div>
       </section>
@@ -462,7 +473,9 @@ export default function CandidateGroundingPage() {
                       }}
                       className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--accent-primary)] hover:border-[var(--accent-primary)]"
                     >
-                      Use Google Info
+                      {authUser.provider === 'google'
+                        ? 'Use Google Info'
+                        : 'Use Account Info'}
                     </button>
                   </div>
                 )}

@@ -20,9 +20,10 @@ jobcraft-ai/
 │   │   └── src/
 │   │       ├── app/
 │   │       │   ├── page.tsx        # / — Step 1: Job Post Intake & live ATS preview
+│   │       │   ├── radar/          # /radar — Automated Job Radar, Eligibility Matcher, Auto-Draft & 3-Tab Tracker
 │   │       │   ├── candidate/      # /candidate — Step 2: Candidate & GitHub Grounding (PDF/MD/LaTeX/TXT + GitHub)
 │   │       │   ├── profile/        # /profile — Legacy redirect to /candidate
-│   │       │   ├── packets/        # /packets — Step 3: ATS Alignment & Application Packet Studio
+│   │       │   ├── packets/        # /packets — Step 3: ATS Alignment, Application Packet Studio & Tracker
 │   │       │   ├── error.tsx       # App Router error boundary
 │   │       │   ├── global-error.tsx # Root App Router error boundary
 │   │       │   ├── not-found.tsx   # App Router 404 fallback
@@ -94,15 +95,18 @@ pnpm dev:web   # Next.js Web on http://localhost:3000
 | `NEXT_PUBLIC_SUPPORT_URL` | *(unset)* | Optional Support link shown in footer |
 | `NEXT_PUBLIC_PRIVACY_URL` | *(unset)* | Optional Privacy link shown in footer |
 | `NEXT_PUBLIC_TERMS_URL` | *(unset)* | Optional Terms link shown in footer |
-| `ENTITLEMENT_MODE` | `open` | Set to `header_gate` to enforce upstream auth/plan headers |
+| `ENTITLEMENT_MODE` | `open` | Set to `auth_required` (require sign-in) or `header_gate` (enforce upstream auth/plan headers) |
 | `NEXT_PUBLIC_BILLING_UPGRADE_URL` | *(unset)* | Optional upgrade/sign-in link shown when API returns `401`/`402` |
 | `BILLING_UPGRADE_URL` | *(unset)* | Server-side upgrade URL returned in `401`/`402` JSON errors |
 | `GEMINI_API_KEY` | *(unset)* | Optional Gemini API key; deterministic engine runs when unset |
 | `GEMINI_EXTRACTION_MODEL` | `gemini-2.5-flash` | Model used for job intake extraction |
+| `GEMINI_RADAR_MODEL` | `gemini-4-hydrogen` | Fast scoring tier used by `POST /api/radar/scan` |
 | `GEMINI_GENERATION_MODEL` | `gemini-2.5-pro` | Model used for tailored application packet generation |
 | `GITHUB_TOKEN` | *(unset)* | Optional GitHub PAT for higher GitHub REST API rate limits |
-| `GOOGLE_CLIENT_ID` / `SECRET` / `REDIRECT_URI` | *(unset)* / `http://localhost:3000/api/auth/google/callback` | Unified Google Sign-In (`openid email profile`) + Gmail Drafts (`gmail.compose`) with PDF resume attachment (non-blocking Demo Mode runs when unset) |
-| `AUTH_SESSION_SECRET` / `APP_URL` | *(local default)* / `http://localhost:3000` | HMAC/AES secret for signed HttpOnly session cookies & encrypted OAuth token cookies |
+| `GOOGLE_CLIENT_ID` / `SECRET` / `REDIRECT_URI` | *(unset)* / `http://localhost:3000/api/auth/google/callback` | Unified Google Sign-In (`openid email profile`) + Gmail Drafts (`gmail.compose`) with PDF resume attachment |
+| `SMTP_HOST` / `PORT` / `USER` / `PASS` / `MAIL_FROM` | *(unset)* / `587` | SMTP provider credentials for Email OTP verification codes (`POST /api/auth/otp/send` & `/verify`); localhost shows a local code fallback when unset |
+| `SMTP_SECURE` | *(derived from port)* | Optional `true`/`false` TLS override (`true` on port `465`, `false` for STARTTLS) |
+| `AUTH_SESSION_SECRET` / `APP_URL` | *(local dev key)* / `http://localhost:3000` | HMAC/AES secret for signed HttpOnly session cookies, OTP challenge tokens & encrypted OAuth token cookies |
 | `GMAIL_CLIENT_ID` / `SECRET` / `REFRESH_TOKEN` | *(unset)* | Optional legacy static OAuth2 credentials for server-side Gmail drafts |
 | `NEXT_PUBLIC_API_URL` | *(unset)* | Empty for Next.js `/api/*` routes, or `http://localhost:4000` for NestJS |
 | `API_PORT` / `CORS_ORIGIN` | `4000` / `http://localhost:3000` | NestJS port and allowed CORS origin(s) |
@@ -115,25 +119,31 @@ pnpm dev:web   # Next.js Web on http://localhost:3000
 2. Review [packages/shared/src/config.ts](packages/shared/src/config.ts) and [apps/web/src/lib/brand.ts](apps/web/src/lib/brand.ts) for any additional domain fields you want to expose.
 3. Optional custom brand color: set `NEXT_PUBLIC_BRAND_ACCENT=#0F766E` (any valid 3/6-digit hex color) or adjust tokens in [apps/web/src/app/globals.css](apps/web/src/app/globals.css) and [DESIGN.md](DESIGN.md).
 
-### 2. Google Sign-In, Non-Blocking Demo Mode & Adding Your Own Paywall
-Users can sign in once with Google (`/api/auth/google/start` -> `/api/auth/google/callback`) to tie their profile, saved packets, and `gmail.compose` draft creation to a signed HttpOnly session without double-login prompts. When `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` are unset, **Demo / Local Mode** remains active automatically so all workflows run without a login wall.
+### 2. Google Sign-In, Email OTP & Adding Your Own Paywall
+Users can authenticate via **Sign in with Google** (`/api/auth/google/start` -> `/api/auth/google/callback`) or **Email OTP** (`POST /api/auth/otp/send` -> `POST /api/auth/otp/verify`) to tie their profile, Job Radar tracker, saved packets, and `gmail.compose` draft creation to a signed HttpOnly session (`jc_session`). Email OTP issues 6-digit single-use codes with 10-minute expiration, 30-second resend cooldown, rate limiting, and 5-attempt lockout, delivered via `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `MAIL_FROM` (with a developer-only localhost fallback preview when SMTP env vars are unset). Email OTP users can also connect Gmail (`gmail.compose`) afterwards while keeping their `email:<address>` workspace intact.
 
 Core intake, grounding, and packet generation run without a consumer billing wall out of the box (`ENTITLEMENT_MODE=open`). Every gated mutation routes through a centralized paywall/entitlement hook:
 - **Shared Central Gate (`canGeneratePacket` / `paywallHook`):** [packages/shared/src/entitlements.ts](packages/shared/src/entitlements.ts) (`canGeneratePacket`, `paywallHook`, `registerPaywallHook`, `EntitlementProvider`)
 - **Next.js API:** [apps/web/src/lib/server/entitlements.ts](apps/web/src/lib/server/entitlements.ts) (`enforcePacketGenerationGate(req, ...)` and `enforceEntitlement(req, feature)`)
 - **NestJS API:** [apps/api/src/common/entitlements.ts](apps/api/src/common/entitlements.ts) (`assertCanGeneratePacket(headers, ...)` and `assertApiEntitlement(headers, feature)`)
 
-**Option A — Proxy / Middleware Header Gate (zero code change):**
-Set `ENTITLEMENT_MODE=header_gate` and inject trusted headers from your auth/billing middleware (`x-tenant-user-id`, optional `x-entitlement-plan`, and comma-separated `x-entitlement-features` such as `job_intake,profile_ingest,packet_generate` or `*`), or require an authenticated Google session.
+**Option A — Auth & Proxy Header Gate (zero code change):**
+Set `ENTITLEMENT_MODE=auth_required` to require an authenticated Google or Email OTP session on mutations, or `ENTITLEMENT_MODE=header_gate` to enforce trusted headers from your auth/billing middleware (`x-tenant-user-id`, optional `x-entitlement-plan`, and comma-separated `x-entitlement-features` such as `job_intake,profile_ingest,packet_generate` or `*`).
 
 **Option B — Centralized `paywallHook` / SDK Integration (Stripe, Paddle, Clerk, Auth0, Supabase):**
-Call `registerPaywallHook(async (ctx) => ...)` in startup/server config (or replace `createDefaultEntitlementProvider(...)` in `entitlements.ts`). Because packet creation calls `canGeneratePacket()` -> `paywallHook()`, a buyer can enforce free-tier limits (`ctx.currentPacketCount`), plan checks, or customer portal redirects from a single hook. When `allowed` is `false` (`code: 'AUTH_REQUIRED' | 'ENTITLEMENT_REQUIRED'`), the API returns HTTP `401` or `402` and the frontend renders `<EntitlementNotice>` (`apps/web/src/components/EntitlementNotice.tsx`) with your `upgradeUrl`.
+Call `registerPaywallHook(async (ctx) => ...)` in startup/server config (or replace `createDefaultEntitlementProvider(...)` in `entitlements.ts`). Because packet creation calls `canGeneratePacket()` -> `paywallHook()`, a buyer can enforce free-tier limits (`ctx.currentPacketCount`), plan checks, or customer portal redirects from a single hook over authenticated Google/Email OTP users. When `allowed` is `false` (`code: 'AUTH_REQUIRED' | 'ENTITLEMENT_REQUIRED'`), the API returns HTTP `401` or `402` and the frontend renders `<EntitlementNotice>` (`apps/web/src/components/EntitlementNotice.tsx`) with sign-in modal trigger or your `upgradeUrl`.
 
 ### 3. Replacing Ephemeral JSON Storage for Multi-Tenant SaaS
-Currently, standalone Next.js routes persist state per workspace (`demo` or `google:<sub>`) in `STORE_FILE_PATH` (`/tmp/jobcraft-ats-store.json`) plus browser `localStorage`, and NestJS persists to `apps/api/data/store.json`. Before multi-tenant production launch:
+Currently, standalone Next.js routes persist state per workspace (`default`, `google:<sub>`, or `email:<address>`) in `STORE_FILE_PATH` (`/tmp/jobcraft-ats-store.json`) plus browser `localStorage`, and NestJS persists to `apps/api/data/store.json`. Before multi-tenant production launch:
 - Replace [apps/web/src/lib/server/store.ts](apps/web/src/lib/server/store.ts) and [apps/api/src/storage/storage.service.ts](apps/api/src/storage/storage.service.ts) with a tenant-scoped database adapter (PostgreSQL/Prisma/Drizzle) keyed by `workspaceKey` / `user.userId`.
 
 ### 4. URL Intake, Strict Grounding & Application Workflow
 - **URL Safety & Anti-Bot Handling:** Server-side URL fetches validate public `http`/`https` destinations (`isSafeExternalUrl` blocks loopback, metadata, and RFC1918 private IPs) and surface clear `urlNotice` banners whenever LinkedIn, Facebook, or external portals block automated requests (`HTTP 401/403/429/999`, login walls, or thin HTML).
 - **Strict Grounding Proof & Diff Summary:** `/packets` maps every tailored section (`Summary`, `Experience`, `Projects`, `Technical Skills`, `Education`) back to verified resume items and clickable GitHub repositories, excludes unverified missing skills, strips placeholder `— Company` suffixes, and preserves ongoing/expected/uncompleted degree dates verbatim.
 - **1-Click PDF + Gmail Draft, Status & Interview Prep:** Generates single-column text-selectable `<Name>_<Company>_<Role>_Resume.pdf` exports, creates `multipart/mixed` Gmail drafts ready for human review (with automatic PDF download + clipboard + compose fallback when OAuth isn't connected), tracks status (`Draft Ready`, `Gmail Drafted`, `Applied`, `Follow-Up Due`) with persisted follow-up notes, and provides grounded **Role Talking Points & Likely Interview Questions**.
+
+### 5. Automated Job Radar, Eligibility Matcher & 3-Tab Application Tracker (`/radar` & `/packets`)
+- **Default Master Resume & Eligibility Rules:** Save a Default Master Resume (`.pdf`, `.md`, `.tex`, `.txt`) + GitHub profile (e.g., `niloydiu` or any user), target keywords, minimum eligibility threshold (default `75%`), preferred work modes (`Remote`, `Hybrid`, `On-site`), and excluded keywords.
+- **Scan Eligible Jobs (`POST /api/radar/scan`):** Fetches public feeds (**Remotive**, **Arbeitnow**, **Himalayas**, **Greenhouse**, **Lever**, **Ashby**) plus queued JDs/URLs and scores roles strictly against verified experience (`Gemini 4 Hydrogen` with deterministic fallback).
+- **Human-Confirmed Auto-Drafting (Cap `<= 5` per scan):** Automatically builds tailored ATS PDFs, cover notes, and screening answers for top matches. Direct-email roles create **Gmail Drafts with the PDF attached** (`Gmail Draft Ready`, never auto-sent) when Gmail OAuth is connected; portal roles mark `Portal Action Ready` with 1-click copy kits and direct links (never bypassing CAPTCHAs or Terms of Service).
+- **3-Tab Tracker & High-Match Alerts:** Filter instantly across **Applied** (date, match score, follow-up tracking, tailored resume snapshot), **Eligible Queue** (why it matched, missing keywords, 1-click **Generate Kit & Apply**, **Mark Applied**, **Skip**), and **Filtered** (transparent threshold/exclusion reasons), paired with a header **Alerts** bell (`>= 80%`) and summary digest draft generator.

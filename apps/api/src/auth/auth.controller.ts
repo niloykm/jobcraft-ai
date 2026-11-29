@@ -1,7 +1,14 @@
-import { Controller, Get, Headers, Post, Query, Res } from '@nestjs/common';
-import type { AuthSessionState, GmailAuthUrlResponse } from '@jobcraft/shared';
+import { Body, Controller, Get, Headers, Post, Query, Res } from '@nestjs/common';
+import type {
+  AuthSessionState,
+  GmailAuthUrlResponse,
+  SendEmailOtpResponse,
+  VerifyEmailOtpResponse,
+} from '@jobcraft/shared';
 import type { Response } from 'express';
-import { AuthService } from './auth.service';
+import { AuthService, OtpAuthException } from './auth.service';
+import { SendEmailOtpDto } from './dto/send-email-otp.dto';
+import { VerifyEmailOtpDto } from './dto/verify-email-otp.dto';
 
 @Controller('auth')
 export class AuthController {
@@ -74,6 +81,47 @@ export class AuthController {
     });
     this.authService.applyCookies(res, cookies);
     res.redirect(redirectUrl);
+  }
+
+  @Post('otp/send')
+  async sendEmailOtp(
+    @Headers() headers: Record<string, string | string[] | undefined>,
+    @Body() body: SendEmailOtpDto,
+    @Res({ passthrough: true }) res: Response
+  ): Promise<SendEmailOtpResponse> {
+    try {
+      const result = await this.authService.sendEmailOtp(headers, body.email);
+      this.authService.applyCookies(res, result.cookies);
+      return result.response;
+    } catch (error) {
+      if (error instanceof OtpAuthException) {
+        if (error.retryAfterSeconds) {
+          res.setHeader('Retry-After', String(error.retryAfterSeconds));
+        }
+        if (error.cookies?.length) {
+          this.authService.applyCookies(res, error.cookies);
+        }
+      }
+      throw error;
+    }
+  }
+
+  @Post('otp/verify')
+  async verifyEmailOtp(
+    @Headers() headers: Record<string, string | string[] | undefined>,
+    @Body() body: VerifyEmailOtpDto,
+    @Res({ passthrough: true }) res: Response
+  ): Promise<VerifyEmailOtpResponse> {
+    try {
+      const result = await this.authService.verifyEmailOtp(headers, body);
+      this.authService.applyCookies(res, result.cookies);
+      return result.response;
+    } catch (error) {
+      if (error instanceof OtpAuthException && error.cookies?.length) {
+        this.authService.applyCookies(res, error.cookies);
+      }
+      throw error;
+    }
   }
 
   @Post('logout')

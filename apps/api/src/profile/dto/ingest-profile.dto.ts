@@ -1,4 +1,4 @@
-import { IsArray, IsOptional, IsString } from 'class-validator';
+import { IsArray, IsBoolean, IsOptional, IsString } from 'class-validator';
 import type { IngestProfileRequest } from '@jobcraft/shared';
 
 export class IngestProfileDto implements IngestProfileRequest {
@@ -22,4 +22,8 @@ export class IngestProfileDto implements IngestProfileRequest {
   @IsOptional()
   @IsString()
   email?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  setAsDefaultMaster?: boolean;
 }

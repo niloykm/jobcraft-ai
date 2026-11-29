@@ -8,7 +8,9 @@ import { resolveRequestSession } from '@/lib/server/auth';
 import {
   deleteStoredApplication,
   getStoredApplicationById,
+  getStoredRadarJobs,
   saveStoredApplication,
+  upsertStoredRadarJob,
 } from '@/lib/server/store';
 
 export const dynamic = 'force-dynamic';
@@ -42,6 +44,12 @@ export async function PATCH(
     dto.status !== undefined ? normalizePacketStatus(dto.status) : existing.status;
   const statusChanged =
     dto.status !== undefined && nextStatus !== existing.status;
+  const nextAppliedAt =
+    dto.appliedAt !== undefined
+      ? dto.appliedAt.trim() || undefined
+      : nextStatus === 'applied' && !existing.appliedAt
+        ? now
+        : existing.appliedAt;
 
   const updated = saveStoredApplication(
     {
@@ -74,10 +82,44 @@ export async function PATCH(
         dto.lastGmailDraftedAt !== undefined
           ? dto.lastGmailDraftedAt.trim() || undefined
           : existing.lastGmailDraftedAt,
+      appliedAt: nextAppliedAt,
       updatedAt: now,
     },
     workspaceKey
   );
+
+  // Sync linked Radar tracker record if present
+  const linkedRadar = getStoredRadarJobs(workspaceKey).find(
+    (job) => job.packetId === updated.id || job.id === updated.radarJobId
+  );
+  if (linkedRadar) {
+    const isApplied =
+      updated.status === 'applied' || updated.status === 'follow_up_due';
+    upsertStoredRadarJob(
+      {
+        ...linkedRadar,
+        bucket: isApplied ? 'applied' : linkedRadar.bucket,
+        actionStatus: isApplied
+          ? 'applied'
+          : updated.status === 'gmail_drafted'
+            ? 'gmail_draft_ready'
+            : linkedRadar.actionStatus,
+        appliedAt: isApplied ? (updated.appliedAt ?? now) : linkedRadar.appliedAt,
+        followUpStatus:
+          updated.status === 'follow_up_due'
+            ? 'follow_up_due'
+            : linkedRadar.followUpStatus,
+        followUpDate: updated.followUpDate ?? linkedRadar.followUpDate,
+        followUpNotes: updated.followUpNotes ?? linkedRadar.followUpNotes,
+        resumeSnapshotMarkdown: updated.tailoredMarkdown,
+        gmailDraftUrl: updated.lastGmailDraftUrl ?? linkedRadar.gmailDraftUrl,
+        gmailDraftedAt:
+          updated.lastGmailDraftedAt ?? linkedRadar.gmailDraftedAt,
+      },
+      workspaceKey
+    );
+  }
+
   return NextResponse.json(updated);
 }
 

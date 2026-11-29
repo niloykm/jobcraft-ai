@@ -4,27 +4,67 @@ import {
   createHash,
   createHmac,
   randomBytes,
+  randomInt,
   timingSafeEqual,
 } from 'crypto';
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+} from '@nestjs/common';
 import {
   GOOGLE_IDENTITY_SCOPES,
   GOOGLE_SIGNIN_SCOPES,
   hasGmailComposeScope,
   isValidSafeReturnPath,
+  resolveBrandConfig,
   type AuthSessionState,
   type AuthSessionUser,
   type GmailOAuthTokens,
+  type SendEmailOtpResponse,
+  type VerifyEmailOtpRequest,
+  type VerifyEmailOtpResponse,
 } from '@jobcraft/shared';
 import type { Response } from 'express';
 import { DEFAULT_WORKSPACE_KEY, StorageService } from '../storage/storage.service';
+import { getSmtpConfig, sendEmailOtpMail } from './mailer';
 
 export const SESSION_COOKIE_NAME = 'jc_session';
 export const OAUTH_STATE_COOKIE_NAME = 'jc_oauth_state';
 export const GMAIL_TOKEN_COOKIE_NAME = 'jc_gmail_tok';
+export const OTP_CHALLENGE_COOKIE_NAME = 'jc_otp_challenge';
 
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 const OAUTH_STATE_TTL_SECONDS = 10 * 60;
+const OTP_TTL_SECONDS = 10 * 60;
+const OTP_RESEND_COOLDOWN_SECONDS = 30;
+const OTP_RATE_WINDOW_MS = 15 * 60 * 1000;
+const OTP_MAX_SENDS_PER_WINDOW = 5;
+const OTP_MAX_VERIFY_ATTEMPTS = 5;
+
+export class OtpAuthException extends HttpException {
+  readonly cookies?: CookieMutation[];
+  readonly retryAfterSeconds?: number;
+
+  constructor(
+    payload: {
+      message: string;
+      code: string;
+      retryAfterSeconds?: number;
+      missingSmtpEnvVars?: string[];
+    },
+    status: HttpStatus,
+    extra?: {
+      cookies?: CookieMutation[];
+      retryAfterSeconds?: number;
+    }
+  ) {
+    super(payload, status);
+    this.cookies = extra?.cookies;
+    this.retryAfterSeconds = extra?.retryAfterSeconds;
+  }
+}
 
 export interface CookieMutation {
   name: string;
@@ -49,6 +89,18 @@ interface SignedOAuthStatePayload {
 interface EncryptedTokenCookiePayload {
   workspaceKey: string;
   tokens: GmailOAuthTokens;
+}
+
+interface SignedOtpChallengePayload {
+  challengeId: string;
+  email: string;
+  salt: string;
+  codeHash: string;
+  expiresAt: number;
+  issuedAt: number;
+  attempts: number;
+  sentCount: number;
+  windowStartedAt: number;
 }
 
 interface GoogleTokenResponse {
@@ -81,7 +133,63 @@ export function getAuthSecret(): string {
     return createHash('sha256').update(`jc-session:${clientSecret}`).digest('hex');
   }
 
-  return 'jobcraft-local-demo-session-key';
+  return 'jobcraft-local-dev-session-key';
+}
+
+function isLocalHostOrigin(originOrHost?: string): boolean {
+  if (!originOrHost) return false;
+  try {
+    const urlStr = originOrHost.includes('://')
+      ? originOrHost
+      : `http://${originOrHost}`;
+    const { hostname } = new URL(urlStr);
+    const clean = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return clean === 'localhost' || clean === '127.0.0.1' || clean === '::1';
+  } catch {
+    return false;
+  }
+}
+
+function normalizeEmailAddress(raw?: string): string {
+  const email = raw?.trim().toLowerCase() ?? '';
+  if (
+    !email ||
+    email.length > 254 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)
+  ) {
+    throw new OtpAuthException(
+      { message: 'Enter a valid email address.', code: 'INVALID_EMAIL' },
+      HttpStatus.BAD_REQUEST
+    );
+  }
+  return email;
+}
+
+function computeOtpHash(
+  challengeId: string,
+  email: string,
+  salt: string,
+  code: string
+): string {
+  return createHmac('sha256', getAuthSecret())
+    .update(`${challengeId}:${email}:${salt}:${code}`)
+    .digest('hex');
+}
+
+function formatDisplayNameFromEmail(email: string, providedName?: string): string {
+  const cleaned = providedName?.replace(/[\r\n\0]+/g, ' ').trim();
+  if (cleaned) return cleaned.slice(0, 80);
+  const localPart = email.split('@')[0] || 'Account';
+  const words = localPart
+    .split(/[._-]+/)
+    .map((w) => w.trim())
+    .filter(Boolean)
+    .slice(0, 3);
+  if (words.length === 0) return 'Account';
+  return words
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ')
+    .slice(0, 80);
 }
 
 export function parseHeaderCookies(
@@ -280,6 +388,7 @@ export class AuthService {
     gmailTokens: GmailOAuthTokens | null;
   } {
     const cfg = this.getOAuthConfig();
+    const smtpCfg = getSmtpConfig();
     const { workspaceKey, user, cookieTokens } = readSessionFromHeaders(headers);
     const storedTokens = this.storage.getGmailTokens(workspaceKey);
     const gmailTokens = storedTokens ?? cookieTokens;
@@ -298,9 +407,11 @@ export class AuthService {
       workspaceKey,
       gmailTokens,
       auth: {
-        mode: user ? 'google' : 'demo',
+        mode: user ? user.provider : 'unauthenticated',
         authenticated: Boolean(user),
         oauthConfigured: cfg.oauthConfigured,
+        emailOtpEnabled: true,
+        smtpConfigured: smtpCfg.smtpConfigured,
         gmailConnected,
         user: user
           ? {
@@ -311,6 +422,8 @@ export class AuthService {
           : null,
         redirectUri: cfg.redirectUri,
         missingEnvVars: cfg.missingEnvVars.length > 0 ? cfg.missingEnvVars : undefined,
+        missingSmtpEnvVars:
+          smtpCfg.missingEnvVars.length > 0 ? smtpCfg.missingEnvVars : undefined,
       },
     };
   }
@@ -325,7 +438,7 @@ export class AuthService {
       throw new BadRequestException(
         `Google OAuth is not configured (${cfg.missingEnvVars.join(
           ', '
-        )} missing). Demo Mode remains active locally without login.`
+        )} missing). Configure GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET or sign in with Email OTP.`
       );
     }
 
@@ -556,11 +669,18 @@ export class AuthService {
     const currentSession = this.resolveSession(options.headers);
     const sub = userInfo?.sub?.trim();
     const email = userInfo?.email?.trim();
-    const workspaceKey = sub
-      ? `google:${sub}`
-      : email
-        ? `google:${email.toLowerCase()}`
-        : currentSession.workspaceKey;
+    const preserveSignedInWorkspace =
+      consumed.flow === 'gmail' &&
+      currentSession.auth.authenticated &&
+      Boolean(currentSession.auth.user);
+
+    const workspaceKey = preserveSignedInWorkspace
+      ? currentSession.workspaceKey
+      : sub
+        ? `google:${sub}`
+        : email
+          ? `google:${email.toLowerCase()}`
+          : currentSession.workspaceKey;
 
     const existing = this.storage.getGmailTokens(workspaceKey);
     const expiryDate =
@@ -573,6 +693,7 @@ export class AuthService {
       refreshToken: tokenData.refresh_token || existing?.refreshToken,
       expiryDate,
       scope: scopeStr,
+      accountEmail: email || existing?.accountEmail,
       connectedAt: new Date().toISOString(),
     };
     this.storage.saveGmailTokens(tokens, workspaceKey);
@@ -581,7 +702,18 @@ export class AuthService {
     if (gmailGranted) {
       outCookies.push(this.buildTokenCookie(workspaceKey, tokens));
     }
-    if (sub || email) {
+    if (preserveSignedInWorkspace && currentSession.auth.user) {
+      outCookies.push(
+        this.buildSessionCookie(
+          {
+            ...currentSession.auth.user,
+            gmailConnected: gmailGranted,
+            gmailScope: scopeStr,
+          },
+          workspaceKey
+        )
+      );
+    } else if (sub || email) {
       outCookies.push(
         this.buildSessionCookie(
           {
@@ -611,6 +743,433 @@ export class AuthService {
     };
   }
 
+  async sendEmailOtp(
+    headers: Record<string, string | string[] | undefined>,
+    rawEmail?: string
+  ): Promise<{ response: SendEmailOtpResponse; cookies: CookieMutation[] }> {
+    const email = normalizeEmailAddress(rawEmail);
+    const now = Date.now();
+    const cookies = parseHeaderCookies(headers);
+    const cookieChallenge = verifySignedPayload<SignedOtpChallengePayload>(
+      cookies[OTP_CHALLENGE_COOKIE_NAME]
+    );
+    const cookieSameEmail =
+      cookieChallenge && cookieChallenge.email === email ? cookieChallenge : null;
+
+    const storeTimestamps = this.storage.getEmailOtpRateTimestamps(
+      email,
+      OTP_RATE_WINDOW_MS
+    );
+    const lastSentAt = Math.max(
+      storeTimestamps[storeTimestamps.length - 1] ?? 0,
+      cookieSameEmail?.issuedAt ?? 0
+    );
+
+    if (lastSentAt > 0 && now - lastSentAt < OTP_RESEND_COOLDOWN_SECONDS * 1000) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((OTP_RESEND_COOLDOWN_SECONDS * 1000 - (now - lastSentAt)) / 1000)
+      );
+      throw new OtpAuthException(
+        {
+          message: `Please wait ${retryAfterSeconds}s before requesting another verification code.`,
+          code: 'OTP_RATE_LIMITED',
+          retryAfterSeconds,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+        { retryAfterSeconds }
+      );
+    }
+
+    const cookieWindowActive =
+      cookieSameEmail && now - cookieSameEmail.windowStartedAt <= OTP_RATE_WINDOW_MS;
+    const cookieSentCount = cookieWindowActive ? cookieSameEmail.sentCount : 0;
+    const effectiveSendCount = Math.max(storeTimestamps.length, cookieSentCount);
+
+    if (effectiveSendCount >= OTP_MAX_SENDS_PER_WINDOW) {
+      const earliestInWindow = Math.min(
+        ...(storeTimestamps.length > 0
+          ? storeTimestamps
+          : [cookieSameEmail?.windowStartedAt ?? now])
+      );
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((OTP_RATE_WINDOW_MS - (now - earliestInWindow)) / 1000)
+      );
+      throw new OtpAuthException(
+        {
+          message: `Too many verification codes requested for this email. Try again in ${Math.ceil(
+            retryAfterSeconds / 60
+          )} minute(s).`,
+          code: 'OTP_RATE_LIMITED',
+          retryAfterSeconds,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+        { retryAfterSeconds }
+      );
+    }
+
+    const readHeader = (name: string) => {
+      const val = headers[name.toLowerCase()] ?? headers[name];
+      return Array.isArray(val) ? val[0]?.trim() : val?.trim();
+    };
+    const requestOriginOrHost =
+      readHeader('x-forwarded-host')?.split(',')[0]?.trim() ||
+      readHeader('origin') ||
+      readHeader('host') ||
+      this.getFrontendOrigin();
+
+    const smtpCfg = getSmtpConfig();
+    const allowLocalFallback =
+      isLocalHostOrigin(requestOriginOrHost) ||
+      isLocalHostOrigin(this.getFrontendOrigin()) ||
+      process.env.NODE_ENV !== 'production' ||
+      process.env.AUTH_OTP_LOCAL_PREVIEW?.trim() === 'true';
+
+    if (!smtpCfg.smtpConfigured && !allowLocalFallback) {
+      throw new OtpAuthException(
+        {
+          message: `Email delivery is not configured (${smtpCfg.missingEnvVars.join(
+            ', '
+          )} missing). Configure SMTP credentials or use Sign in with Google.`,
+          code: 'SMTP_NOT_CONFIGURED',
+          missingSmtpEnvVars: smtpCfg.missingEnvVars,
+        },
+        HttpStatus.SERVICE_UNAVAILABLE
+      );
+    }
+
+    const code = randomInt(100000, 1000000).toString();
+    const challengeId = randomBytes(12).toString('hex');
+    const salt = randomBytes(16).toString('hex');
+    const codeHash = computeOtpHash(challengeId, email, salt, code);
+    const expiresAt = now + OTP_TTL_SECONDS * 1000;
+    const windowStartedAt = cookieWindowActive
+      ? cookieSameEmail.windowStartedAt
+      : storeTimestamps[0] ?? now;
+    const sentCount = effectiveSendCount + 1;
+
+    if (smtpCfg.smtpConfigured) {
+      try {
+        await sendEmailOtpMail({
+          to: email,
+          code,
+          expiresInMinutes: Math.round(OTP_TTL_SECONDS / 60),
+        });
+      } catch {
+        throw new OtpAuthException(
+          {
+            message:
+              'Unable to send verification email via configured SMTP server. Verify SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and MAIL_FROM.',
+            code: 'SMTP_SEND_FAILED',
+          },
+          HttpStatus.BAD_GATEWAY
+        );
+      }
+    } else {
+      const brand = resolveBrandConfig(process.env);
+      console.info(
+        `[${brand.productName} Auth] Local SMTP fallback — OTP for ${email}: ${code} (expires in ${Math.round(
+          OTP_TTL_SECONDS / 60
+        )}m)`
+      );
+    }
+
+    this.storage.recordEmailOtpSend(email, now, OTP_RATE_WINDOW_MS);
+    this.storage.saveEmailOtpChallenge({
+      challengeId,
+      email,
+      salt,
+      codeHash,
+      expiresAt,
+      issuedAt: now,
+      attempts: 0,
+      consumed: false,
+    });
+
+    const challengeCookiePayload: SignedOtpChallengePayload = {
+      challengeId,
+      email,
+      salt,
+      codeHash,
+      expiresAt,
+      issuedAt: now,
+      attempts: 0,
+      sentCount,
+      windowStartedAt,
+    };
+
+    const challengeCookie: CookieMutation = {
+      name: OTP_CHALLENGE_COOKIE_NAME,
+      value: signPayload(challengeCookiePayload),
+      maxAge: OTP_TTL_SECONDS,
+    };
+
+    const response: SendEmailOtpResponse = smtpCfg.smtpConfigured
+      ? {
+          sent: true,
+          email,
+          delivery: 'smtp',
+          expiresInSeconds: OTP_TTL_SECONDS,
+          resendAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+          message: `Verification code sent to ${email}. Enter the 6-digit code within 10 minutes.`,
+        }
+      : {
+          sent: true,
+          email,
+          delivery: 'local_fallback',
+          expiresInSeconds: OTP_TTL_SECONDS,
+          resendAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+          devCode: code,
+          missingSmtpEnvVars: smtpCfg.missingEnvVars,
+          message:
+            'SMTP env vars are not configured on this local server. Use the local verification code below to complete sign-in, or configure SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and MAIL_FROM for live email delivery.',
+        };
+
+    return {
+      response,
+      cookies: [challengeCookie],
+    };
+  }
+
+  async verifyEmailOtp(
+    headers: Record<string, string | string[] | undefined>,
+    payload: VerifyEmailOtpRequest
+  ): Promise<{ response: VerifyEmailOtpResponse; cookies: CookieMutation[] }> {
+    const email = normalizeEmailAddress(payload.email);
+    const code = payload.code?.trim() ?? '';
+    if (!/^\d{6}$/.test(code)) {
+      throw new OtpAuthException(
+        {
+          message: 'Enter the 6-digit numeric verification code.',
+          code: 'OTP_INVALID_FORMAT',
+        },
+        HttpStatus.BAD_REQUEST
+      );
+    }
+
+    const cookies = parseHeaderCookies(headers);
+    const cookieChallenge = verifySignedPayload<SignedOtpChallengePayload>(
+      cookies[OTP_CHALLENGE_COOKIE_NAME]
+    );
+    const cookieMatch =
+      cookieChallenge && cookieChallenge.email === email ? cookieChallenge : null;
+    const storeMatch = this.storage.getEmailOtpChallenge(
+      email,
+      cookieMatch?.challengeId
+    );
+
+    const clearChallengeCookie: CookieMutation = {
+      name: OTP_CHALLENGE_COOKIE_NAME,
+      value: '',
+      maxAge: 0,
+    };
+
+    if (storeMatch?.consumed) {
+      throw new OtpAuthException(
+        {
+          message:
+            'This verification code has already been used. Request a new 6-digit code.',
+          code: 'OTP_INVALID',
+        },
+        HttpStatus.BAD_REQUEST,
+        { cookies: [clearChallengeCookie] }
+      );
+    }
+
+    const activeChallenge =
+      cookieMatch && storeMatch && cookieMatch.challengeId === storeMatch.challengeId
+        ? {
+            challengeId: storeMatch.challengeId,
+            email: storeMatch.email,
+            salt: storeMatch.salt,
+            codeHash: storeMatch.codeHash,
+            expiresAt: storeMatch.expiresAt,
+            issuedAt: storeMatch.issuedAt,
+            attempts: Math.max(cookieMatch.attempts, storeMatch.attempts),
+            sentCount: cookieMatch.sentCount,
+            windowStartedAt: cookieMatch.windowStartedAt,
+          }
+        : storeMatch
+          ? {
+              challengeId: storeMatch.challengeId,
+              email: storeMatch.email,
+              salt: storeMatch.salt,
+              codeHash: storeMatch.codeHash,
+              expiresAt: storeMatch.expiresAt,
+              issuedAt: storeMatch.issuedAt,
+              attempts: storeMatch.attempts,
+              sentCount: cookieMatch?.sentCount ?? 1,
+              windowStartedAt: cookieMatch?.windowStartedAt ?? storeMatch.issuedAt,
+            }
+          : cookieMatch;
+
+    if (!activeChallenge) {
+      throw new OtpAuthException(
+        {
+          message:
+            'No active verification code found for this email. Request a new 6-digit code.',
+          code: 'OTP_INVALID',
+        },
+        HttpStatus.BAD_REQUEST
+      );
+    }
+
+    const now = Date.now();
+    if (now > activeChallenge.expiresAt) {
+      this.storage.consumeEmailOtpChallenge(activeChallenge.challengeId);
+      throw new OtpAuthException(
+        {
+          message:
+            'That verification code has expired. Request a new 6-digit code.',
+          code: 'OTP_EXPIRED',
+        },
+        HttpStatus.BAD_REQUEST,
+        { cookies: [clearChallengeCookie] }
+      );
+    }
+
+    if (activeChallenge.attempts >= OTP_MAX_VERIFY_ATTEMPTS) {
+      this.storage.consumeEmailOtpChallenge(activeChallenge.challengeId);
+      throw new OtpAuthException(
+        {
+          message:
+            'Too many incorrect attempts. Request a new verification code.',
+          code: 'OTP_MAX_ATTEMPTS',
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+        { cookies: [clearChallengeCookie] }
+      );
+    }
+
+    const expectedHash = computeOtpHash(
+      activeChallenge.challengeId,
+      email,
+      activeChallenge.salt,
+      code
+    );
+    const expectedBuf = Buffer.from(expectedHash, 'hex');
+    const actualBuf = Buffer.from(activeChallenge.codeHash, 'hex');
+    const matched =
+      expectedBuf.length === actualBuf.length &&
+      timingSafeEqual(expectedBuf, actualBuf);
+
+    if (!matched) {
+      const nextAttempts = activeChallenge.attempts + 1;
+      this.storage.incrementEmailOtpAttempts(activeChallenge.challengeId);
+
+      if (nextAttempts >= OTP_MAX_VERIFY_ATTEMPTS) {
+        this.storage.consumeEmailOtpChallenge(activeChallenge.challengeId);
+        throw new OtpAuthException(
+          {
+            message:
+              'Too many incorrect attempts. Request a new verification code.',
+            code: 'OTP_MAX_ATTEMPTS',
+          },
+          HttpStatus.TOO_MANY_REQUESTS,
+          { cookies: [clearChallengeCookie] }
+        );
+      }
+
+      const remainingTtl = Math.max(
+        1,
+        Math.ceil((activeChallenge.expiresAt - now) / 1000)
+      );
+      const updatedCookiePayload: SignedOtpChallengePayload = {
+        challengeId: activeChallenge.challengeId,
+        email,
+        salt: activeChallenge.salt,
+        codeHash: activeChallenge.codeHash,
+        expiresAt: activeChallenge.expiresAt,
+        issuedAt: activeChallenge.issuedAt,
+        attempts: nextAttempts,
+        sentCount: activeChallenge.sentCount,
+        windowStartedAt: activeChallenge.windowStartedAt,
+      };
+
+      throw new OtpAuthException(
+        {
+          message: `Invalid verification code. ${
+            OTP_MAX_VERIFY_ATTEMPTS - nextAttempts
+          } attempt(s) remaining.`,
+          code: 'OTP_INVALID',
+        },
+        HttpStatus.BAD_REQUEST,
+        {
+          cookies: [
+            {
+              name: OTP_CHALLENGE_COOKIE_NAME,
+              value: signPayload(updatedCookiePayload),
+              maxAge: remainingTtl,
+            },
+          ],
+        }
+      );
+    }
+
+    this.storage.consumeEmailOtpChallenge(activeChallenge.challengeId);
+
+    const workspaceKey = `email:${email}`;
+    const storedTokens = this.storage.getGmailTokens(workspaceKey);
+    const tokPayload = decryptTokenPayload(cookies[GMAIL_TOKEN_COOKIE_NAME]);
+    const cookieTokens =
+      tokPayload && tokPayload.workspaceKey === workspaceKey
+        ? tokPayload.tokens
+        : null;
+    const gmailTokens = storedTokens ?? cookieTokens;
+
+    const cfg = this.getOAuthConfig();
+    const smtpCfg = getSmtpConfig();
+    const legacyRefresh = process.env.GMAIL_REFRESH_TOKEN?.trim();
+    const hasToken = Boolean(
+      gmailTokens?.accessToken ||
+        gmailTokens?.refreshToken ||
+        (cfg.oauthConfigured && legacyRefresh)
+    );
+    const gmailConnected =
+      hasToken &&
+      (gmailTokens?.scope ? hasGmailComposeScope(gmailTokens.scope) : true);
+
+    const storedProfile = this.storage.getProfile(workspaceKey);
+    const user: AuthSessionUser = {
+      id: workspaceKey,
+      provider: 'email_otp',
+      email,
+      name: formatDisplayNameFromEmail(
+        email,
+        payload.name?.trim() || storedProfile?.fullName
+      ),
+      gmailConnected,
+      gmailScope: gmailTokens?.scope,
+      signedInAt: new Date().toISOString(),
+    };
+
+    const session: AuthSessionState = {
+      mode: 'email_otp',
+      authenticated: true,
+      oauthConfigured: cfg.oauthConfigured,
+      emailOtpEnabled: true,
+      smtpConfigured: smtpCfg.smtpConfigured,
+      gmailConnected,
+      user,
+      redirectUri: cfg.redirectUri,
+      missingEnvVars: cfg.missingEnvVars.length > 0 ? cfg.missingEnvVars : undefined,
+      missingSmtpEnvVars:
+        smtpCfg.missingEnvVars.length > 0 ? smtpCfg.missingEnvVars : undefined,
+    };
+
+    return {
+      response: {
+        authenticated: true,
+        session,
+      },
+      cookies: [
+        this.buildSessionCookie(user, workspaceKey),
+        clearChallengeCookie,
+      ],
+    };
+  }
+
   async signOut(
     headers: Record<string, string | string[] | undefined>
   ): Promise<{ signedOut: boolean; cookies: CookieMutation[] }> {
@@ -636,6 +1195,7 @@ export class AuthService {
         { name: SESSION_COOKIE_NAME, value: '', maxAge: 0 },
         { name: GMAIL_TOKEN_COOKIE_NAME, value: '', maxAge: 0 },
         { name: OAUTH_STATE_COOKIE_NAME, value: '', maxAge: 0 },
+        { name: OTP_CHALLENGE_COOKIE_NAME, value: '', maxAge: 0 },
       ],
     };
   }

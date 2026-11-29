@@ -14,9 +14,10 @@ import {
 import { readSessionFromHeaders } from '../auth/auth.service';
 
 export function getApiEntitlementMode(): EntitlementMode {
-  return process.env.ENTITLEMENT_MODE?.trim() === 'header_gate'
-    ? 'header_gate'
-    : 'open';
+  const raw = process.env.ENTITLEMENT_MODE?.trim();
+  if (raw === 'header_gate') return 'header_gate';
+  if (raw === 'auth_required') return 'auth_required';
+  return 'open';
 }
 
 /**
@@ -53,7 +54,7 @@ async function resolveApiEntitlementUser(
       userId: session.user.id,
       email: session.user.email,
       name: session.user.name,
-      provider: 'google',
+      provider: session.user.provider,
     };
   }
 

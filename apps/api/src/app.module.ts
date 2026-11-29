@@ -5,6 +5,7 @@ import { GmailModule } from './gmail/gmail.module';
 import { HealthController } from './health/health.controller';
 import { JobsModule } from './jobs/jobs.module';
 import { ProfileModule } from './profile/profile.module';
+import { RadarModule } from './radar/radar.module';
 import { StorageModule } from './storage/storage.module';
 
 @Module({
@@ -15,6 +16,7 @@ import { StorageModule } from './storage/storage.module';
     ProfileModule,
     JobsModule,
     ApplicationsModule,
+    RadarModule,
   ],
   controllers: [HealthController],
 })

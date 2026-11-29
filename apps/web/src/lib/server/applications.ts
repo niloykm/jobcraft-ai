@@ -122,7 +122,8 @@ async function generateWithGemini(
   profile: CandidateProfile,
   job: ParsedJobPost,
   ats: AtsMatchBreakdown,
-  rankedProjects: VerifiedProject[]
+  rankedProjects: VerifiedProject[],
+  timeoutMs = 14000
 ): Promise<GeminiPacketPayload> {
   const ai = new GoogleGenAI({ apiKey });
   const evidence = {
@@ -180,7 +181,7 @@ async function generateWithGemini(
       contents: prompt,
       config: { responseMimeType: 'application/json', temperature: 0.2 },
     }),
-    14000,
+    timeoutMs,
     'Gemini packet generation'
   );
 
@@ -437,9 +438,18 @@ function buildDeterministicKit(
   };
 }
 
+export interface GenerateApplicationOptions {
+  skipAi?: boolean;
+  aiTimeoutMs?: number;
+  radarJobId?: string;
+  sourceLabel?: string;
+  deliveryChannel?: 'gmail_draft' | 'portal';
+}
+
 export async function generateApplicationPacket(
   dto: GenerateApplicationRequest,
-  workspaceKey = DEFAULT_WORKSPACE_KEY
+  workspaceKey = DEFAULT_WORKSPACE_KEY,
+  options?: GenerateApplicationOptions
 ): Promise<ApplicationPacket> {
   const profile = dto.profile ?? getStoredProfile(workspaceKey);
   if (!profile) {
@@ -476,7 +486,7 @@ export async function generateApplicationPacket(
   let aiPayload: GeminiPacketPayload | null = null;
   const notes: string[] = [];
 
-  if (apiKey) {
+  if (apiKey && !options?.skipAi) {
     try {
       aiPayload = await generateWithGemini(
         apiKey,
@@ -484,7 +494,8 @@ export async function generateApplicationPacket(
         profile,
         job,
         ats,
-        rankedProjects
+        rankedProjects,
+        options?.aiTimeoutMs ?? 14000
       );
       generationMode = 'gemini';
       modelUsed = generationModel;
@@ -615,6 +626,9 @@ export async function generateApplicationPacket(
     groundingProof,
     diffSummary,
     interviewPrep,
+    radarJobId: options?.radarJobId,
+    sourceLabel: options?.sourceLabel,
+    deliveryChannel: options?.deliveryChannel,
   };
 
   return saveStoredApplication(packet, workspaceKey);

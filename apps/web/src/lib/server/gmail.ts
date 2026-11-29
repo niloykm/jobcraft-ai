@@ -51,7 +51,9 @@ export function getGmailConnectionStatus(req: Request): GmailConnectionStatus {
   return {
     oauthConfigured: cfg.oauthConfigured,
     connected,
-    accountEmail: session.auth.user?.email,
+    accountEmail: connected
+      ? stored?.accountEmail || session.auth.user?.email
+      : undefined,
     scope: stored?.scope || (connected ? GMAIL_COMPOSE_SCOPE : undefined),
     connectedAt: stored?.connectedAt,
     redirectUri: cfg.redirectUri,

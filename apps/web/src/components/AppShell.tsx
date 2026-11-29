@@ -10,6 +10,7 @@ import {
   ChevronRight,
   FileCheck2,
   FolderGit2,
+  Radar,
   X,
 } from 'lucide-react';
 import Link from 'next/link';
@@ -19,19 +20,24 @@ import {
   AUTH_UPDATED_EVENT,
   fetchAuthSession,
   fetchHealth,
+  OPEN_AUTH_MODAL_EVENT,
+  RADAR_UPDATED_EVENT,
   readWorkspaceSummary,
   WORKSPACE_UPDATED_EVENT,
   type WorkspaceSummary,
 } from '@/lib/api';
 import { brandConfig, safeHttpHref } from '@/lib/brand';
 import { AccountMenu } from './AccountMenu';
+import { AuthModal } from './AuthModal';
+import { NotificationBell } from './radar/NotificationBell';
 
 const NAV_ITEMS = [
   { href: '/', label: 'Job Intake', mobileLabel: 'Intake', icon: Briefcase },
+  { href: '/radar', label: 'Job Radar', mobileLabel: 'Radar', icon: Radar },
   {
     href: '/candidate',
     label: 'Candidate',
-    mobileLabel: 'Candidate',
+    mobileLabel: 'Profile',
     icon: FolderGit2,
   },
   {
@@ -68,6 +74,9 @@ const INITIAL_SUMMARY: WorkspaceSummary = {
   hasProfile: false,
   skillsCount: 0,
   packetsCount: 0,
+  eligibleRadarCount: 0,
+  appliedRadarCount: 0,
+  unreadAlertsCount: 0,
 };
 
 function isNavItemActive(href: string, pathname: string): boolean {
@@ -92,6 +101,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [apiOffline, setApiOffline] = useState(false);
   const [authSession, setAuthSession] = useState<AuthSessionState | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authBanner, setAuthBanner] = useState<{
     tone: 'success' | 'error';
     message: string;
@@ -121,7 +131,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         setAuthBanner({
           tone: 'error',
           message:
-            reason || 'Google Sign-In could not be completed. Demo Mode remains active.',
+            reason ||
+            'Google sign-in could not be completed. Try again or sign in with Email OTP.',
         });
         params.delete('auth');
         params.delete('reason');
@@ -133,6 +144,14 @@ export function AppShell({ children }: { children: ReactNode }) {
         );
       }
     }
+  }, []);
+
+  useEffect(() => {
+    const handleOpenAuth = () => setAuthModalOpen(true);
+    window.addEventListener(OPEN_AUTH_MODAL_EVENT, handleOpenAuth);
+    return () => {
+      window.removeEventListener(OPEN_AUTH_MODAL_EVENT, handleOpenAuth);
+    };
   }, []);
 
   useEffect(() => {
@@ -154,7 +173,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         setAuthSession(session);
       })
       .catch(() => {
-        // remain gracefully in demo fallback when offline
+        // leave session unresolved when backend is unreachable
       });
 
     return () => {
@@ -166,10 +185,12 @@ export function AppShell({ children }: { children: ReactNode }) {
     const syncSummary = () => setSummary(readWorkspaceSummary());
     syncSummary();
     window.addEventListener(WORKSPACE_UPDATED_EVENT, syncSummary);
+    window.addEventListener(RADAR_UPDATED_EVENT, syncSummary);
     window.addEventListener(AUTH_UPDATED_EVENT, syncSummary);
     window.addEventListener('storage', syncSummary);
     return () => {
       window.removeEventListener(WORKSPACE_UPDATED_EVENT, syncSummary);
+      window.removeEventListener(RADAR_UPDATED_EVENT, syncSummary);
       window.removeEventListener(AUTH_UPDATED_EVENT, syncSummary);
       window.removeEventListener('storage', syncSummary);
     };
@@ -209,9 +230,11 @@ export function AppShell({ children }: { children: ReactNode }) {
 
             <div className="order-2 flex shrink-0 items-center justify-end gap-1.5 sm:gap-2 lg:order-3">
               <UtilityStatusBadge health={health} apiOffline={apiOffline} />
+              <NotificationBell />
               <AccountMenu
                 session={authSession}
                 onSessionChange={setAuthSession}
+                onOpenSignIn={() => setAuthModalOpen(true)}
                 onAuthError={(message) =>
                   setAuthBanner({ tone: 'error', message })
                 }
@@ -221,7 +244,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
           <nav
             aria-label="Primary navigation"
-            className="order-3 grid w-full grid-cols-3 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-1 sm:flex sm:items-center lg:order-2 lg:w-auto"
+            className="order-3 grid w-full grid-cols-4 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-1 sm:flex sm:items-center lg:order-2 lg:w-auto"
           >
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
@@ -231,7 +254,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={`relative z-10 flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium whitespace-nowrap sm:px-4 sm:py-2 sm:text-sm ${
+                  className={`relative z-10 flex items-center justify-center gap-1 rounded-lg px-1.5 py-2 text-[11px] font-medium whitespace-nowrap sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-sm ${
                     active
                       ? 'text-[var(--text-primary)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -346,6 +369,23 @@ export function AppShell({ children }: { children: ReactNode }) {
           )}
         </div>
       </footer>
+
+      <AuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        session={authSession}
+        onSignedIn={(nextSession, method) => {
+          setAuthSession(nextSession);
+          setAuthModalOpen(false);
+          setAuthBanner({
+            tone: 'success',
+            message:
+              method === 'google'
+                ? 'Signed in with Google. Your profile, saved packets, and Gmail draft access are synced to your session.'
+                : `Signed in via Email OTP (${nextSession.user?.email ?? 'account'}). Your profile, job radar, and saved packets are tied to your session.`,
+          });
+        }}
+      />
     </div>
   );
 }

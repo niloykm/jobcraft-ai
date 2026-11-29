@@ -6,8 +6,9 @@ White-label-ready design system adapted from `~/.gemini/GEMINI.md` for a commerc
 - **Domain:** Job-post parsing (pasted descriptions, LinkedIn/Facebook/web URLs), candidate resume + GitHub grounding, ATS keyword alignment, and application packet studio.
 - **Canonical Routes:**
   - `/` — Step 1: Job Post Intake & Live ATS Preview
+  - `/radar` — Automated Job Radar, Eligibility Matcher, Auto-Draft & 3-Tab Application Tracker (`Applied`, `Eligible Queue`, `Filtered`)
   - `/candidate` — Step 2: Candidate & GitHub Grounding (`/profile` redirects cleanly to `/candidate`)
-  - `/packets` — Step 3: ATS Alignment & Application Packet Studio
+  - `/packets` — Step 3: ATS Alignment & Application Packet Studio (with integrated Application Tracker toggle)
 - **Posture:** Calm commercial SaaS workbench — neutral slate-paper surfaces, crisp borders, high-contrast cobalt-ink primary actions (customizable via `NEXT_PUBLIC_BRAND_ACCENT`, which automatically derives `--accent-primary`, `--accent-hover`, and `--accent-soft`), and `tabular-nums` alignment metrics.
 
 ## 2. 60-30-10 Color Palette (WCAG AA >= 4.5:1)
@@ -32,7 +33,7 @@ White-label-ready design system adapted from `~/.gemini/GEMINI.md` for a commerc
 ## 3. Typography, Spacing, Shell & Motion
 - **Font Pairing:** `Plus Jakarta Sans` (UI, headings, prose) + `JetBrains Mono` (skills tags, Markdown/LaTeX previews, `tabular-nums` metrics).
 - **Spacing:** Strict 4px/8px grid (`4, 8, 12, 16, 24, 32px`), consistent `8px` and `12px` border radii, `lucide-react` icons.
-- **Navigation & Utility Status:** Top navigation stays strictly clean (`Job Intake`, `Candidate`, `Packets`). Backend readiness and **Sign in with Google / Demo Mode** (`AccountMenu`) appear cleanly in the utility cluster without blocking local workflows, paired with a 3-step workflow progress rail (`1. Job Post Intake` -> `2. Candidate & GitHub Grounding` -> `3. ATS Alignment & Application Packet`).
+- **Navigation & Utility Status:** Top navigation stays strictly clean (`Job Intake`, `Job Radar`, `Candidate`, `Packets`). High-Match Alerts (`NotificationBell` for `>= 80%` radar matches), backend readiness, and **Sign in (Google OAuth & Email OTP)** (`AccountMenu` + `AuthModal`) appear cleanly in the utility cluster, paired with a 3-step workflow progress rail (`1. Job Post Intake` -> `2. Candidate & GitHub Grounding` -> `3. ATS Alignment & Application Packet`).
 - **Motion Stack:** `<MotionConfig reducedMotion="user">` + `@media (prefers-reduced-motion: reduce)`, `app/template.tsx` keyed by `usePathname()`, `ScrollProgress` (`useScroll` + `useSpring`), `Reveal` (`viewport={{ once: true, amount: "some" }}`), single-row `SegmentedTabs` (`layoutId`, `stiffness: 400, damping: 31`), packet status switcher (`layoutId`), `<AnimatePresence mode="wait">` content panels, and smooth `240ms` `Accordion` disclosures.
 
 ## 4. Anti-Slop Rules & Verification

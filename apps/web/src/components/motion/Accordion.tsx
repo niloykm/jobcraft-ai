@@ -20,17 +20,21 @@ export function Accordion({
   const [open, setOpen] = useState(defaultOpen);
 
   return (
-    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+    <div className="min-w-0 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
         className="flex w-full items-center justify-between gap-3 rounded-xl px-4 py-3 text-left hover:bg-[var(--bg-subtle)]/50"
       >
-        <div className="min-w-0">
-          <p className="text-sm font-semibold text-[var(--text-primary)]">{title}</p>
+        <div className="min-w-0 flex-1">
+          <p className="break-words text-sm font-semibold text-[var(--text-primary)] [overflow-wrap:anywhere]">
+            {title}
+          </p>
           {subtitle && (
-            <p className="mt-0.5 text-xs text-[var(--text-muted)]">{subtitle}</p>
+            <p className="mt-0.5 break-words text-xs text-[var(--text-muted)] [overflow-wrap:anywhere]">
+              {subtitle}
+            </p>
           )}
         </div>
         <motion.span

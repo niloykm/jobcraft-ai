@@ -46,6 +46,8 @@ export interface CandidateProfile {
   projects: VerifiedProject[];
   education: VerifiedEducation[];
   rawResumeText?: string;
+  isDefaultMaster?: boolean;
+  savedAsDefaultAt?: string;
   updatedAt: string;
 }
 
@@ -55,6 +57,7 @@ export interface IngestProfileRequest {
   repoUrls?: string[];
   fullName?: string;
   email?: string;
+  setAsDefaultMaster?: boolean;
 }
 
 export interface IngestProfileResponse {
@@ -119,11 +122,13 @@ export interface PromptAnswer {
   answer: string;
 }
 
-export type AuthProviderMode = 'google' | 'demo';
+export type AuthMethod = 'google' | 'email_otp';
+export type AuthSessionMode = AuthMethod | 'unauthenticated';
+export type AuthProviderMode = AuthSessionMode;
 
 export interface AuthSessionUser {
   id: string;
-  provider: AuthProviderMode;
+  provider: AuthMethod;
   email?: string;
   name: string;
   avatarUrl?: string;
@@ -133,13 +138,42 @@ export interface AuthSessionUser {
 }
 
 export interface AuthSessionState {
-  mode: AuthProviderMode;
+  mode: AuthSessionMode;
   authenticated: boolean;
   oauthConfigured: boolean;
+  emailOtpEnabled: boolean;
+  smtpConfigured: boolean;
   gmailConnected: boolean;
   user: AuthSessionUser | null;
   redirectUri: string;
   missingEnvVars?: string[];
+  missingSmtpEnvVars?: string[];
+}
+
+export interface SendEmailOtpRequest {
+  email: string;
+}
+
+export interface SendEmailOtpResponse {
+  sent: boolean;
+  email: string;
+  delivery: 'smtp' | 'local_fallback';
+  expiresInSeconds: number;
+  resendAfterSeconds: number;
+  message: string;
+  devCode?: string;
+  missingSmtpEnvVars?: string[];
+}
+
+export interface VerifyEmailOtpRequest {
+  email: string;
+  code: string;
+  name?: string;
+}
+
+export interface VerifyEmailOtpResponse {
+  authenticated: boolean;
+  session: AuthSessionState;
 }
 
 export type PacketStatus =
@@ -223,6 +257,7 @@ export interface UpdateApplicationRequest {
   followUpDate?: string;
   lastGmailDraftUrl?: string;
   lastGmailDraftedAt?: string;
+  appliedAt?: string;
   packet?: ApplicationPacket;
 }
 
@@ -260,6 +295,10 @@ export interface ApplicationPacket {
   groundingProof?: SectionGroundingProof[];
   diffSummary?: TailoringDiffSummary;
   interviewPrep?: InterviewPrepKit;
+  radarJobId?: string;
+  sourceLabel?: string;
+  deliveryChannel?: 'gmail_draft' | 'portal';
+  appliedAt?: string;
 }
 
 export interface CreateGmailDraftRequest {
@@ -282,6 +321,7 @@ export interface GmailOAuthTokens {
   refreshToken?: string;
   expiryDate?: number;
   scope?: string;
+  accountEmail?: string;
   connectedAt: string;
 }
 
@@ -307,10 +347,13 @@ export interface HealthResponse {
   geminiConfigured: boolean;
   extractionModel: string;
   generationModel: string;
+  radarModel?: string;
   githubTokenConfigured: boolean;
   gmailConfigured: boolean;
   gmailOauthConfigured?: boolean;
   gmailConnected?: boolean;
   googleAuthConfigured?: boolean;
+  emailOtpEnabled?: boolean;
+  smtpConfigured?: boolean;
   timestamp: string;
 }

@@ -51,6 +51,10 @@ export class UpdateApplicationDto implements UpdateApplicationRequest {
   lastGmailDraftedAt?: string;
 
   @IsOptional()
+  @IsString()
+  appliedAt?: string;
+
+  @IsOptional()
   @IsObject()
   packet?: ApplicationPacket;
 }

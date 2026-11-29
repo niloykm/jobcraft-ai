@@ -4,6 +4,7 @@ import {
   buildGroundingProofAndDiff,
   buildInterviewPrepKit,
   buildResumeFilename,
+  DEFAULT_RADAR_PREFERENCES,
   extractCandidateNameFromMarkdown,
   markdownToPlainText,
   normalizePacketStatus,
@@ -17,6 +18,9 @@ import {
   type GroundingSourceType,
   type PacketStatus,
   type ParsedJobPost,
+  type RadarJobRecord,
+  type RadarPreferences,
+  type UpdateRadarJobRequest,
 } from '@jobcraft/shared';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -44,6 +48,7 @@ import {
   MapPin,
   MessageSquareText,
   Paperclip,
+  Radar,
   RotateCcw,
   Save,
   Search,
@@ -56,6 +61,7 @@ import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { EntitlementNotice } from '@/components/EntitlementNotice';
 import { SegmentedTabs } from '@/components/motion/SegmentedTabs';
+import { ApplicationTracker } from '@/components/radar/ApplicationTracker';
 import {
   AUTH_UPDATED_EVENT,
   createGmailDraft,
@@ -64,17 +70,23 @@ import {
   downloadTextFile,
   fetchApplications,
   fetchAuthSession,
+  fetchGmailAuthUrl,
   fetchGmailStatus,
   fetchGoogleSignInUrl,
   fetchJobs,
   fetchProfile,
+  fetchRadarState,
   generateApplication,
+  generateRadarJobKit,
   isGmailAuthError,
+  RADAR_UPDATED_EVENT,
   readActivePacketId,
   readAndClearActivePacketTab,
+  requestOpenAuthModal,
   saveActivePacketId,
   saveActivePacketTab,
   updateApplication,
+  updateRadarJob,
 } from '@/lib/api';
 import {
   formatShortTimestamp,
@@ -93,6 +105,7 @@ type KitTab = 'resume' | 'pitch' | 'email' | 'checklist' | 'interview';
 type GroundingTab = 'proof' | 'diff';
 type ResumeFormat = 'markdown' | 'text' | 'latex';
 type StatusFilter = 'all' | PacketStatus;
+type PacketsViewMode = 'studio' | 'tracker';
 
 function slugifyCompany(company: string): string {
   return (
@@ -240,6 +253,11 @@ function buildFullPacketBundle(
 export default function ApplicationPacketsPage() {
   const [packets, setPackets] = useState<ApplicationPacket[]>([]);
   const [jobs, setJobs] = useState<ParsedJobPost[]>([]);
+  const [radarJobs, setRadarJobs] = useState<RadarJobRecord[]>([]);
+  const [radarPrefs, setRadarPrefs] = useState<RadarPreferences>(
+    DEFAULT_RADAR_PREFERENCES
+  );
+  const [viewMode, setViewMode] = useState<PacketsViewMode>('studio');
   const [profile, setProfile] = useState<CandidateProfile | null>(null);
   const [authSession, setAuthSession] = useState<AuthSessionState | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -302,6 +320,9 @@ export default function ApplicationPacketsPage() {
 
     if (typeof window !== 'undefined' && window.location.search) {
       const params = new URLSearchParams(window.location.search);
+      if (params.get('view') === 'tracker') {
+        setViewMode('tracker');
+      }
       const gmailState = params.get('gmail');
       const reason = params.get('reason');
       if (gmailState === 'connected') {
@@ -340,8 +361,9 @@ export default function ApplicationPacketsPage() {
         fetchProfile(),
         fetchGmailStatus(),
         fetchAuthSession(),
+        fetchRadarState(),
       ])
-        .then(([appsRes, jobsRes, profileRes, gmailRes, authRes]) => {
+        .then(([appsRes, jobsRes, profileRes, gmailRes, authRes, radarRes]) => {
           if (!active) return;
           if (appsRes.status === 'fulfilled') {
             setPackets(appsRes.value);
@@ -356,17 +378,35 @@ export default function ApplicationPacketsPage() {
           if (profileRes.status === 'fulfilled') setProfile(profileRes.value);
           if (gmailRes.status === 'fulfilled') setGmailStatus(gmailRes.value);
           if (authRes.status === 'fulfilled') setAuthSession(authRes.value);
+          if (radarRes.status === 'fulfilled') {
+            setRadarJobs(radarRes.value.jobs);
+            setRadarPrefs(radarRes.value.preferences);
+          }
         })
         .finally(() => {
           if (active) setLoading(false);
         });
     };
 
+    const syncRadarOnly = () => {
+      fetchRadarState()
+        .then((state) => {
+          if (!active) return;
+          setRadarJobs(state.jobs);
+          setRadarPrefs(state.preferences);
+        })
+        .catch(() => {
+          // ignore offline cache sync
+        });
+    };
+
     loadAll();
     window.addEventListener(AUTH_UPDATED_EVENT, loadAll);
+    window.addEventListener(RADAR_UPDATED_EVENT, syncRadarOnly);
     return () => {
       active = false;
       window.removeEventListener(AUTH_UPDATED_EVENT, loadAll);
+      window.removeEventListener(RADAR_UPDATED_EVENT, syncRadarOnly);
     };
   }, []);
 
@@ -666,13 +706,16 @@ export default function ApplicationPacketsPage() {
     setError(null);
     setGmailNotice(null);
     try {
-      const { url } = await fetchGoogleSignInUrl('/packets', true);
+      const { url } =
+        authSession?.authenticated && authSession.user?.provider === 'email_otp'
+          ? await fetchGmailAuthUrl('/packets')
+          : await fetchGoogleSignInUrl('/packets', true);
       window.location.assign(url);
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
-          : 'Unable to start Google sign-in.'
+          : 'Unable to start Google OAuth connection.'
       );
       setConnectingGmail(false);
     }
@@ -925,6 +968,36 @@ export default function ApplicationPacketsPage() {
   );
   const safeLastDraftHref = safeHttpHref(activePacket?.lastGmailDraftUrl);
 
+  async function handleRadarGenerateKit(job: RadarJobRecord) {
+    const res = await generateRadarJobKit(job.id, job);
+    setRadarJobs((prev) =>
+      prev.some((j) => j.id === res.job.id)
+        ? prev.map((j) => (j.id === res.job.id ? res.job : j))
+        : [res.job, ...prev]
+    );
+    setPackets((prev) => [
+      res.packet,
+      ...prev.filter((p) => p.id !== res.packet.id),
+    ]);
+    setSelectedId(res.packet.id);
+  }
+
+  async function handleRadarUpdateJob(
+    id: string,
+    payload: UpdateRadarJobRequest
+  ) {
+    const updated = await updateRadarJob(id, payload);
+    setRadarJobs((prev) =>
+      prev.some((j) => j.id === updated.id)
+        ? prev.map((j) => (j.id === updated.id ? updated : j))
+        : [updated, ...prev]
+    );
+    if (updated.packetId) {
+      const refreshedApps = await fetchApplications();
+      setPackets(refreshedApps);
+    }
+  }
+
   const connectedEmail =
     gmailStatus?.accountEmail || authSession?.user?.email;
 
@@ -943,14 +1016,40 @@ export default function ApplicationPacketsPage() {
           </p>
         </div>
 
-        <Link
-          href="/"
-          className="inline-flex shrink-0 items-center justify-center gap-1.5 self-start rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
-        >
-          <span>New Job Intake</span>
-          <ArrowRight className="h-3.5 w-3.5" />
-        </Link>
+        <div className="flex shrink-0 flex-wrap items-center gap-2 self-start sm:self-end">
+          <Link
+            href="/radar"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
+          >
+            <Radar className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+            <span>Job Radar</span>
+          </Link>
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
+          >
+            <span>New Job Intake</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
       </section>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SegmentedTabs<PacketsViewMode>
+          layoutId="packets-view-mode"
+          ariaLabel="Packets workspace view mode"
+          value={viewMode}
+          onChange={setViewMode}
+          options={[
+            { value: 'studio', label: 'Packet Studio', count: packets.length },
+            {
+              value: 'tracker',
+              label: 'Application Tracker',
+              count: radarJobs.length,
+            },
+          ]}
+        />
+      </div>
 
       {entitlementError && <EntitlementNotice error={entitlementError} />}
 
@@ -993,7 +1092,36 @@ export default function ApplicationPacketsPage() {
             <div className="h-64 animate-pulse rounded-lg bg-[var(--bg-subtle)]" />
           </div>
         </div>
-      ) : !activePacket ? (
+      ) : (
+        <AnimatePresence mode="wait">
+          {viewMode === 'tracker' ? (
+            <motion.div
+              key="packets-tracker-mode"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <ApplicationTracker
+                jobs={radarJobs}
+                packets={packets}
+                profile={profile}
+                gmailStatus={gmailStatus}
+                minThreshold={radarPrefs.minEligibilityThreshold}
+                layoutIdPrefix="packets-tracker"
+                onGenerateKit={handleRadarGenerateKit}
+                onUpdateJob={handleRadarUpdateJob}
+              />
+            </motion.div>
+          ) : (
+            <motion.div
+              key="packets-studio-mode"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            >
+              {!activePacket ? (
         <div className="space-y-5 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-8">
           <div className="space-y-2">
             <h2 className="text-base font-semibold text-[var(--text-primary)]">
@@ -1090,7 +1218,7 @@ export default function ApplicationPacketsPage() {
                   <div
                     role="tablist"
                     aria-label="Filter packets by status"
-                    className="no-scrollbar flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-1"
+                    className="flex w-full max-w-full flex-wrap items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-1"
                   >
                     {(
                       [
@@ -1285,9 +1413,9 @@ export default function ApplicationPacketsPage() {
               className="min-w-0 space-y-5 lg:col-span-8"
             >
               <div className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-xs">
-                <div className="flex flex-col gap-3 border-b border-[var(--border-subtle)] pb-4 sm:flex-row sm:items-start sm:justify-between">
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <h2 className="text-xl font-bold tracking-tight text-[var(--text-primary)]">
+                <div className="space-y-3 border-b border-[var(--border-subtle)] pb-4">
+                  <div className="min-w-0 space-y-1.5">
+                    <h2 className="break-words text-xl font-bold tracking-tight text-[var(--text-primary)] [overflow-wrap:anywhere]">
                       {activePacket.jobTitle}
                     </h2>
                     <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-[var(--text-secondary)]">
@@ -1330,60 +1458,79 @@ export default function ApplicationPacketsPage() {
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 flex-wrap items-center gap-2">
-                    <span className="rounded-md bg-[var(--bg-subtle)] px-2.5 py-1 font-mono text-xs text-[var(--text-secondary)]">
-                      {activePacket.generationMode === 'gemini'
-                        ? `AI Tailored (${activePacket.modelUsed || 'Pro'})`
-                        : 'Grounded Standard'}
-                    </span>
-
-                    <button
-                      type="button"
-                      disabled={gmailStage !== 'idle'}
-                      onClick={() =>
-                        void handleOneClickPrepareGmailDraft({
-                          switchToEmailTab: true,
-                        })
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
-                    >
-                      {gmailStage !== 'idle' ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Paperclip className="h-3.5 w-3.5" />
+                  <div className="flex flex-col gap-2 pt-0.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {activePacket.sourceLabel && (
+                        <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 font-mono text-[11px] text-[var(--text-secondary)]">
+                          {activePacket.sourceLabel}
+                        </span>
                       )}
-                      <span>
-                        {gmailStage === 'pdf'
-                          ? 'Generating PDF...'
-                          : gmailStage === 'draft'
-                            ? 'Creating Draft...'
-                            : 'Prepare Gmail Draft'}
+                      {activePacket.deliveryChannel === 'gmail_draft' && (
+                        <span className="rounded-md border border-[var(--success)]/30 bg-[var(--success-bg)] px-2 py-1 font-mono text-[11px] font-medium text-[var(--success)]">
+                          Gmail Draft Ready
+                        </span>
+                      )}
+                      {activePacket.deliveryChannel === 'portal' && (
+                        <span className="rounded-md border border-[var(--accent-primary)]/30 bg-[var(--accent-soft)] px-2 py-1 font-mono text-[11px] font-medium text-[var(--accent-primary)]">
+                          Portal Action Ready
+                        </span>
+                      )}
+                      <span className="rounded-md bg-[var(--bg-subtle)] px-2.5 py-1 font-mono text-xs text-[var(--text-secondary)]">
+                        {activePacket.generationMode === 'gemini'
+                          ? `AI Tailored (${activePacket.modelUsed || 'Pro'})`
+                          : 'Grounded Standard'}
                       </span>
-                    </button>
+                    </div>
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        downloadTextFile(
-                          `${slugifyCompany(activePacket.company)}-packet.md`,
-                          buildFullPacketBundle(activePacket, {
-                            markdown: draftMarkdown,
-                            coverLetter: draftCoverLetter,
-                            shortPitch: draftShortPitch,
-                            emailRecipient: draftEmailRecipient.trim(),
-                            emailSubject: draftEmailSubject,
-                            emailBody: draftEmailBody,
-                            status: activeStatus,
-                            followUpDate: draftFollowUpDate,
-                            followUpNotes: draftFollowUpNotes,
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={gmailStage !== 'idle'}
+                        onClick={() =>
+                          void handleOneClickPrepareGmailDraft({
+                            switchToEmailTab: true,
                           })
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
-                    >
-                      <FileArchive className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-                      <span>Export Packet (.md)</span>
-                    </button>
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
+                      >
+                        {gmailStage !== 'idle' ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Paperclip className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {gmailStage === 'pdf'
+                            ? 'Generating PDF...'
+                            : gmailStage === 'draft'
+                              ? 'Creating Draft...'
+                              : 'Prepare Gmail Draft'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadTextFile(
+                            `${slugifyCompany(activePacket.company)}-packet.md`,
+                            buildFullPacketBundle(activePacket, {
+                              markdown: draftMarkdown,
+                              coverLetter: draftCoverLetter,
+                              shortPitch: draftShortPitch,
+                              emailRecipient: draftEmailRecipient.trim(),
+                              emailSubject: draftEmailSubject,
+                              emailBody: draftEmailBody,
+                              status: activeStatus,
+                              followUpDate: draftFollowUpDate,
+                              followUpNotes: draftFollowUpNotes,
+                            })
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
+                      >
+                        <FileArchive className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                        <span>Export Packet (.md)</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -1966,8 +2113,11 @@ export default function ApplicationPacketsPage() {
                                   ? `Gmail Ready (${connectedEmail})`
                                   : 'Gmail Connected (Drafts Only)'
                                 : gmailStatus?.oauthConfigured
-                                  ? 'Sign in with Google for 1-Click PDF Draft Attachment'
-                                  : 'Demo Fallback Active (PDF Download + Gmail Compose)'}
+                                  ? authSession?.authenticated &&
+                                    authSession.user?.provider === 'email_otp'
+                                    ? 'Connect Gmail for 1-Click PDF Draft Attachment'
+                                    : 'Sign in with Google for 1-Click PDF Draft Attachment'
+                                  : 'Direct Gmail Drafts Not Configured (PDF Download + Compose)'}
                             </span>
                             {gmailStatus?.connected && (
                               <span className="rounded bg-[var(--success-bg)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--success)]">
@@ -1979,7 +2129,10 @@ export default function ApplicationPacketsPage() {
                             {gmailStatus?.connected
                               ? 'Creates a multipart/mixed Gmail draft with your PDF resume attached and opens it for review — never auto-sends.'
                               : gmailStatus?.oauthConfigured
-                                ? 'Sign in once with Google so 1-click draft creation automatically attaches your tailored PDF resume without double login.'
+                                ? authSession?.authenticated &&
+                                  authSession.user?.provider === 'email_otp'
+                                  ? 'Link your Gmail account with gmail.compose so 1-click draft creation attaches your tailored PDF resume while keeping your Email OTP workspace.'
+                                  : 'Sign in once with Google so 1-click draft creation automatically attaches your tailored PDF resume without double login.'
                                 : 'Google OAuth env vars are not set yet. Clicking below downloads your PDF resume, copies the draft, and opens Gmail compose cleanly.'}
                           </p>
                         </div>
@@ -2012,8 +2165,22 @@ export default function ApplicationPacketsPage() {
                                 <ShieldCheck className="h-3.5 w-3.5" />
                               )}
                               <span>
-                                {connectingGmail ? 'Redirecting...' : 'Sign in with Google'}
+                                {connectingGmail
+                                  ? 'Redirecting...'
+                                  : authSession?.authenticated &&
+                                      authSession.user?.provider === 'email_otp'
+                                    ? 'Connect Gmail'
+                                    : 'Sign in with Google'}
                               </span>
+                            </button>
+                          ) : !authSession?.authenticated ? (
+                            <button
+                              type="button"
+                              onClick={() => requestOpenAuthModal()}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
+                            >
+                              <Mail className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                              <span>Sign in</span>
                             </button>
                           ) : null}
                         </div>
@@ -2466,6 +2633,10 @@ export default function ApplicationPacketsPage() {
             </motion.div>
           </AnimatePresence>
         </div>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
       )}
     </div>
   );

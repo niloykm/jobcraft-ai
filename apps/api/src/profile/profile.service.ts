@@ -272,6 +272,8 @@ export class ProfileService {
             .join(', ')}.`
         : '');
 
+    const now = new Date().toISOString();
+    const setAsDefault = dto.setAsDefaultMaster ?? true;
     const profile: CandidateProfile = {
       id: 'primary-candidate',
       fullName,
@@ -289,7 +291,9 @@ export class ProfileService {
       projects: mergedProjects,
       education: parsed.education,
       rawResumeText: resumeText || undefined,
-      updatedAt: new Date().toISOString(),
+      isDefaultMaster: setAsDefault,
+      savedAsDefaultAt: setAsDefault ? now : undefined,
+      updatedAt: now,
     };
 
     this.storage.saveProfile(profile, workspaceKey);
