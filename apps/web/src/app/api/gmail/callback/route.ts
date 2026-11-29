@@ -20,6 +20,7 @@ export async function GET(req: Request) {
     origin
   );
   const res = NextResponse.redirect(redirectUrl);
+  res.headers.set('Cache-Control', 'no-store');
   applyCookieMutations(res, origin, cookies);
   return res;
 }

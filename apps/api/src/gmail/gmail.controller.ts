@@ -27,29 +27,35 @@ export class GmailController {
 
   @Get('status')
   getStatus(
-    @Headers() headers: Record<string, string | string[] | undefined>
+    @Headers() headers: Record<string, string | string[] | undefined>,
+    @Res({ passthrough: true }) res: Response
   ): GmailConnectionStatus {
+    res.setHeader('Cache-Control', 'no-store');
     return this.gmailService.getStatus(headers);
   }
 
   @Get('auth-url')
   getAuthUrl(
+    @Headers() headers: Record<string, string | string[] | undefined>,
     @Res({ passthrough: true }) res: Response,
     @Query('returnTo') returnTo?: string
   ): GmailAuthUrlResponse {
-    const result = this.gmailService.createAuthUrl(returnTo);
-    this.authService.applyCookies(res, result.cookies);
+    res.setHeader('Cache-Control', 'no-store');
+    const result = this.gmailService.createAuthUrl(returnTo, headers);
+    this.authService.applyCookies(res, result.cookies, headers);
     return { url: result.url, state: result.state };
   }
 
   @Get('connect')
   connect(
+    @Headers() headers: Record<string, string | string[] | undefined>,
     @Res() res: Response,
     @Query('returnTo') returnTo?: string
   ): void {
+    res.setHeader('Cache-Control', 'no-store');
     try {
-      const result = this.gmailService.createAuthUrl(returnTo);
-      this.authService.applyCookies(res, result.cookies);
+      const result = this.gmailService.createAuthUrl(returnTo, headers);
+      this.authService.applyCookies(res, result.cookies, headers);
       res.redirect(result.url);
     } catch (error) {
       const reason =
@@ -73,13 +79,14 @@ export class GmailController {
     @Query('state') state?: string,
     @Query('error') oauthError?: string
   ): Promise<void> {
+    res.setHeader('Cache-Control', 'no-store');
     const { redirectUrl, cookies } = await this.gmailService.handleCallback(
       headers,
       code,
       state,
       oauthError
     );
-    this.authService.applyCookies(res, cookies);
+    this.authService.applyCookies(res, cookies, headers);
     res.redirect(redirectUrl);
   }
 
@@ -89,9 +96,10 @@ export class GmailController {
     @Body() dto: CreateGmailDraftDto,
     @Res({ passthrough: true }) res: Response
   ): Promise<CreateGmailDraftResponse> {
+    res.setHeader('Cache-Control', 'no-store');
     await assertApiEntitlement(headers, 'gmail_draft');
     const result = await this.gmailService.createDraft(dto, headers);
-    this.authService.applyCookies(res, result.cookies);
+    this.authService.applyCookies(res, result.cookies, headers);
     return {
       draftId: result.draftId,
       messageId: result.messageId,
@@ -104,8 +112,9 @@ export class GmailController {
     @Headers() headers: Record<string, string | string[] | undefined>,
     @Res({ passthrough: true }) res: Response
   ): Promise<{ disconnected: boolean }> {
+    res.setHeader('Cache-Control', 'no-store');
     const result = await this.gmailService.disconnect(headers);
-    this.authService.applyCookies(res, result.cookies);
+    this.authService.applyCookies(res, result.cookies, headers);
     return { disconnected: result.disconnected };
   }
 }

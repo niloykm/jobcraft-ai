@@ -8,7 +8,10 @@ export const dynamic = 'force-dynamic';
 export async function POST(req: Request) {
   const origin = getRequestOrigin(req);
   const result = await disconnectGmailAccount(req);
-  const res = NextResponse.json({ disconnected: result.disconnected });
+  const res = NextResponse.json(
+    { disconnected: result.disconnected },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
   applyCookieMutations(res, origin, result.cookies);
   return res;
 }

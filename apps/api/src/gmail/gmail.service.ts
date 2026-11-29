@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import {
+  BadGatewayException,
   BadRequestException,
   Injectable,
   UnauthorizedException,
@@ -43,7 +44,7 @@ export class GmailService {
   getStatus(
     headers: Record<string, string | string[] | undefined> = {}
   ): GmailConnectionStatus {
-    const cfg = this.authService.getOAuthConfig();
+    const cfg = this.authService.getOAuthConfig(headers);
     const session = this.authService.resolveSession(headers);
     const stored = session.gmailTokens;
 
@@ -62,12 +63,14 @@ export class GmailService {
   }
 
   createAuthUrl(
-    returnTo?: string
+    returnTo?: string,
+    headers?: Record<string, string | string[] | undefined>
   ): GmailAuthUrlResponse & { cookies: CookieMutation[] } {
     return this.authService.createAuthStart({
       returnTo,
       includeGmail: true,
       flow: 'gmail',
+      headers,
     });
   }
 
@@ -140,7 +143,7 @@ export class GmailService {
     refreshedTokens?: GmailOAuthTokens;
     workspaceKey: string;
   }> {
-    const cfg = this.authService.getOAuthConfig();
+    const cfg = this.authService.getOAuthConfig(headers);
     const session = this.authService.resolveSession(headers);
     const stored = session.gmailTokens;
     const workspaceKey = session.workspaceKey || DEFAULT_WORKSPACE_KEY;
@@ -181,17 +184,26 @@ export class GmailService {
       });
     }
 
-    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        client_id: cfg.clientId,
-        client_secret: cfg.clientSecret,
-        refresh_token: refreshToken,
-        grant_type: 'refresh_token',
-      }),
-      signal: AbortSignal.timeout(10000),
-    });
+    let tokenRes: globalThis.Response;
+    try {
+      tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: cfg.clientId,
+          client_secret: cfg.clientSecret,
+          refresh_token: refreshToken,
+          grant_type: 'refresh_token',
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+    } catch {
+      throw new BadGatewayException({
+        code: 'GMAIL_UPSTREAM_ERROR',
+        message:
+          'Unable to reach Google OAuth token endpoint to refresh Gmail access. Please try again.',
+      });
+    }
 
     const tokenData = (await tokenRes.json().catch(() => ({}))) as GoogleTokenResponse;
     if (!tokenRes.ok || !tokenData.access_token) {
@@ -271,20 +283,28 @@ export class GmailService {
     }
 
     const rawEncoded = Buffer.from(rawMime, 'utf8').toString('base64url');
-    const postDraft = async (accessToken: string) =>
-      fetch('https://gmail.googleapis.com/gmail/v1/users/me/drafts', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          message: {
-            raw: rawEncoded,
+    const postDraft = async (accessToken: string) => {
+      try {
+        return await fetch('https://gmail.googleapis.com/gmail/v1/users/me/drafts', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
           },
-        }),
-        signal: AbortSignal.timeout(10000),
-      });
+          body: JSON.stringify({
+            message: {
+              raw: rawEncoded,
+            },
+          }),
+          signal: AbortSignal.timeout(10000),
+        });
+      } catch {
+        throw new BadGatewayException({
+          code: 'GMAIL_UPSTREAM_ERROR',
+          message: 'Unable to reach Gmail API to create draft. Please try again.',
+        });
+      }
+    };
 
     let tokenInfo = await this.resolveAccessToken(headers, false);
     let draftRes = await postDraft(tokenInfo.accessToken);

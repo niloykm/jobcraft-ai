@@ -300,6 +300,25 @@ test('shared env validation checks Google OAuth, SMTP, session secret, and OTP d
   assert.equal(validTlsSmtp.smtpConfigured, true);
   assert.equal(validTlsSmtp.secure, true);
 
+  const hostWithPort = resolveSmtpEnv({
+    SMTP_HOST: 'smtp.example.test:587',
+    SMTP_PORT: '587',
+    SMTP_USER: 'mailer',
+    SMTP_PASS: 'app-password',
+    MAIL_FROM: '<no-reply@example.test>',
+  });
+  assert.equal(hostWithPort.smtpConfigured, false);
+  assert.deepEqual(hostWithPort.invalidEnvVars, ['SMTP_HOST']);
+
+  const bareAngleFrom = resolveSmtpEnv({
+    SMTP_HOST: 'smtp.example.test',
+    SMTP_PORT: '587',
+    SMTP_USER: 'mailer',
+    SMTP_PASS: 'app-password',
+    MAIL_FROM: '<no-reply@example.test>',
+  });
+  assert.equal(bareAngleFrom.smtpConfigured, true);
+
   assert.equal(
     resolveOtpDeliveryMode(
       { NODE_ENV: 'development' },
@@ -931,6 +950,253 @@ test('NestJS AuthService maintains parity for env status, PKCE/CSRF, OTP lifecyc
             ),
           (err: unknown) =>
             err instanceof OtpAuthException && err.getStatus() === 503
+        );
+      }
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('cross-instance serverless OTP/OAuth replay guards, OAuth network resilience, and NestJS proxy OAuth origin', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jobcraft-cross-instance-'));
+  const storePathA = join(dir, 'instance-a.json');
+  const storePathB = join(dir, 'instance-b.json');
+  const storePathC = join(dir, 'instance-c.json');
+  const storePathD = join(dir, 'instance-d.json');
+
+  try {
+    // 1. Cross-instance OTP single-use replay guard
+    let issuedCookie = '';
+    let issuedCode = '';
+    const emailReplay = 'cross-replay@example.test';
+    await withEnv(
+      {
+        STORE_FILE_PATH: storePathA,
+        NODE_ENV: 'development',
+        AUTH_SESSION_SECRET: 'cross-instance-secret-32-chars-minimum',
+      },
+      async () => {
+        const sent = await sendEmailOtpChallenge(
+          new Request('http://localhost:3000/api/auth/otp/send', {
+            method: 'POST',
+          }),
+          emailReplay
+        );
+        issuedCookie = cookieHeaderFromMutations(sent.cookies);
+        issuedCode = sent.response.devCode!;
+      }
+    );
+
+    await withEnv(
+      {
+        STORE_FILE_PATH: storePathB,
+        NODE_ENV: 'development',
+        AUTH_SESSION_SECRET: 'cross-instance-secret-32-chars-minimum',
+      },
+      async () => {
+        const ok = await verifyEmailOtpChallenge(
+          new Request('http://localhost:3000/api/auth/otp/verify', {
+            method: 'POST',
+            headers: { cookie: issuedCookie },
+          }),
+          { email: emailReplay, code: issuedCode }
+        );
+        assert.equal(ok.response.authenticated, true);
+
+        await assert.rejects(
+          () =>
+            verifyEmailOtpChallenge(
+              new Request('http://localhost:3000/api/auth/otp/verify', {
+                method: 'POST',
+                headers: { cookie: issuedCookie },
+              }),
+              { email: emailReplay, code: issuedCode }
+            ),
+          (err: unknown) =>
+            err instanceof GmailApiError &&
+            err.statusCode === 400 &&
+            err.code === 'OTP_ALREADY_USED'
+        );
+      }
+    );
+
+    // 2. Cross-instance OTP lockout after 5 wrong attempts on a fresh store
+    const emailLock = 'cross-lock@example.test';
+    let lockCookie = '';
+    let lockCode = '';
+    await withEnv(
+      {
+        STORE_FILE_PATH: storePathA,
+        NODE_ENV: 'development',
+        AUTH_SESSION_SECRET: 'cross-instance-secret-32-chars-minimum',
+      },
+      async () => {
+        const sent = await sendEmailOtpChallenge(
+          new Request('http://localhost:3000/api/auth/otp/send', {
+            method: 'POST',
+          }),
+          emailLock
+        );
+        lockCookie = cookieHeaderFromMutations(sent.cookies);
+        lockCode = sent.response.devCode!;
+      }
+    );
+
+    await withEnv(
+      {
+        STORE_FILE_PATH: storePathC,
+        NODE_ENV: 'development',
+        AUTH_SESSION_SECRET: 'cross-instance-secret-32-chars-minimum',
+      },
+      async () => {
+        const wrongCode = lockCode === '000000' ? '111111' : '000000';
+        for (let attempt = 1; attempt <= 4; attempt += 1) {
+          try {
+            await verifyEmailOtpChallenge(
+              new Request('http://localhost:3000/api/auth/otp/verify', {
+                method: 'POST',
+                headers: { cookie: lockCookie },
+              }),
+              { email: emailLock, code: wrongCode }
+            );
+            assert.fail('Expected wrong OTP to fail');
+          } catch (err) {
+            assert.ok(err instanceof GmailApiError);
+            assert.equal(err.code, 'OTP_INVALID');
+            lockCookie = mergeCookies(lockCookie, err.cookies ?? []);
+          }
+        }
+
+        await assert.rejects(
+          () =>
+            verifyEmailOtpChallenge(
+              new Request('http://localhost:3000/api/auth/otp/verify', {
+                method: 'POST',
+                headers: { cookie: lockCookie },
+              }),
+              { email: emailLock, code: wrongCode }
+            ),
+          (err: unknown) =>
+            err instanceof GmailApiError &&
+            err.statusCode === 429 &&
+            err.code === 'OTP_MAX_ATTEMPTS'
+        );
+
+        await assert.rejects(
+          () =>
+            verifyEmailOtpChallenge(
+              new Request('http://localhost:3000/api/auth/otp/verify', {
+                method: 'POST',
+                headers: { cookie: lockCookie },
+              }),
+              { email: emailLock, code: lockCode }
+            ),
+          (err: unknown) =>
+            err instanceof GmailApiError &&
+            err.statusCode === 429 &&
+            err.code === 'OTP_MAX_ATTEMPTS'
+        );
+      }
+    );
+
+    // 3. Cross-instance OAuth callback network error resilience + replay block
+    let oauthState = '';
+    let oauthCookieHeader = '';
+    await withEnv(
+      {
+        STORE_FILE_PATH: storePathA,
+        GOOGLE_CLIENT_ID: 'cross-client-id',
+        GOOGLE_CLIENT_SECRET: 'cross-client-secret',
+        AUTH_SESSION_SECRET: 'cross-instance-secret-32-chars-minimum',
+      },
+      () => {
+        const start = createGoogleAuthStart({
+          returnTo: '/packets',
+          includeGmail: true,
+          flow: 'signin',
+          requestOrigin: 'https://jobcraft-ats.vercel.app',
+        });
+        oauthState = start.state;
+        oauthCookieHeader = cookieHeaderFromMutations(start.cookies);
+      }
+    );
+
+    await withEnv(
+      {
+        STORE_FILE_PATH: storePathD,
+        GOOGLE_CLIENT_ID: 'cross-client-id',
+        GOOGLE_CLIENT_SECRET: 'cross-client-secret',
+        AUTH_SESSION_SECRET: 'cross-instance-secret-32-chars-minimum',
+      },
+      async () => {
+        const originalFetch = globalThis.fetch;
+        let fetchCalls = 0;
+        globalThis.fetch = (async () => {
+          fetchCalls += 1;
+          throw new Error('Simulated upstream timeout');
+        }) as typeof fetch;
+
+        try {
+          const firstRes = await handleGoogleOAuthCallback({
+            req: new Request(
+              `https://jobcraft-ats.vercel.app/api/auth/google/callback?code=authcode&state=${oauthState}`,
+              { headers: { cookie: oauthCookieHeader } }
+            ),
+            code: 'authcode',
+            state: oauthState,
+            requestOrigin: 'https://jobcraft-ats.vercel.app',
+          });
+          assert.equal(fetchCalls, 1);
+          assert.equal(
+            new URL(firstRes.redirectUrl).searchParams.get('auth'),
+            'error'
+          );
+          assert.ok(
+            firstRes.cookies.some(
+              (c) => c.name === 'jc_oauth_state' && c.maxAge === 0
+            )
+          );
+
+          // Replaying the same state + cookie on instance D must fail before calling fetch
+          const replayRes = await handleGoogleOAuthCallback({
+            req: new Request(
+              `https://jobcraft-ats.vercel.app/api/auth/google/callback?code=authcode&state=${oauthState}`,
+              { headers: { cookie: oauthCookieHeader } }
+            ),
+            code: 'authcode',
+            state: oauthState,
+            requestOrigin: 'https://jobcraft-ats.vercel.app',
+          });
+          assert.equal(fetchCalls, 1);
+          assert.equal(
+            new URL(replayRes.redirectUrl).searchParams.get('auth'),
+            'error'
+          );
+        } finally {
+          globalThis.fetch = originalFetch;
+        }
+      }
+    );
+
+    // 4. NestJS proxy header redirectUri derivation
+    await withEnv(
+      {
+        API_STORE_FILE_PATH: join(dir, 'api-proxy-store.json'),
+        GOOGLE_CLIENT_ID: 'api-proxy-client',
+        GOOGLE_CLIENT_SECRET: 'api-proxy-secret',
+      },
+      () => {
+        const storage = new StorageService();
+        const authService = new AuthService(storage);
+        const cfg = authService.getOAuthConfig({
+          'x-forwarded-host': 'api.example.com',
+          'x-forwarded-proto': 'https',
+        });
+        assert.equal(cfg.oauthConfigured, true);
+        assert.equal(
+          cfg.redirectUri,
+          'https://api.example.com/api/auth/google/callback'
         );
       }
     );

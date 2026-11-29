@@ -364,6 +364,26 @@ export function saveStoredGmailOAuthState(
   });
 }
 
+export function recordConsumedGmailOAuthState(
+  state: string,
+  returnTo: string,
+  flow: 'signin' | 'gmail' = 'gmail',
+  includeGmail = true
+): void {
+  const store = readStore();
+  const now = Date.now();
+  const fresh = (store.gmailOAuthStates ?? []).filter(
+    (entry) => now - entry.createdAt <= OAUTH_STATE_TTL_MS && entry.state !== state
+  );
+  writeStore({
+    ...store,
+    gmailOAuthStates: [
+      ...fresh.slice(-39),
+      { state, returnTo, flow, includeGmail, createdAt: now, consumed: true },
+    ],
+  });
+}
+
 export function consumeStoredGmailOAuthState(
   state: string
 ): ConsumedOAuthStateResult {
@@ -489,7 +509,8 @@ export function getEmailOtpChallenge(
 }
 
 export function incrementEmailOtpAttempts(
-  challengeId: string
+  challengeId: string,
+  fallback?: Omit<EmailOtpChallengeEntry, 'consumed' | 'consumedReason'>
 ): EmailOtpChallengeEntry | null {
   const store = readStore();
   let updatedEntry: EmailOtpChallengeEntry | null = null;
@@ -500,13 +521,33 @@ export function incrementEmailOtpAttempts(
   });
   if (updatedEntry) {
     writeStore({ ...store, emailOtpChallenges: nextChallenges });
+    return updatedEntry;
+  }
+  if (fallback) {
+    const now = Date.now();
+    const fresh = (store.emailOtpChallenges ?? []).filter(
+      (item) =>
+        now - item.expiresAt <= OTP_CHALLENGE_RETENTION_MS &&
+        item.challengeId !== challengeId
+    );
+    updatedEntry = {
+      ...fallback,
+      email: fallback.email.trim().toLowerCase(),
+      attempts: fallback.attempts + 1,
+      consumed: false,
+    };
+    writeStore({
+      ...store,
+      emailOtpChallenges: [...fresh.slice(-199), updatedEntry],
+    });
   }
   return updatedEntry;
 }
 
 export function consumeEmailOtpChallenge(
   challengeId: string,
-  reason: OtpConsumedReason = 'used'
+  reason: OtpConsumedReason = 'used',
+  fallback?: Omit<EmailOtpChallengeEntry, 'consumed' | 'consumedReason'>
 ): void {
   const store = readStore();
   let changed = false;
@@ -521,6 +562,27 @@ export function consumeEmailOtpChallenge(
   });
   if (changed) {
     writeStore({ ...store, emailOtpChallenges: nextChallenges });
+    return;
+  }
+  if (fallback) {
+    const now = Date.now();
+    const fresh = (store.emailOtpChallenges ?? []).filter(
+      (item) =>
+        now - item.expiresAt <= OTP_CHALLENGE_RETENTION_MS &&
+        item.challengeId !== challengeId
+    );
+    writeStore({
+      ...store,
+      emailOtpChallenges: [
+        ...fresh.slice(-199),
+        {
+          ...fallback,
+          email: fallback.email.trim().toLowerCase(),
+          consumed: true,
+          consumedReason: reason,
+        },
+      ],
+    });
   }
 }
 

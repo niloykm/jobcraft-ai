@@ -17,17 +17,20 @@ export async function GET(req: Request) {
   try {
     const result = createGmailAuthUrl(returnTo, origin);
     const res = NextResponse.redirect(result.url);
+    res.headers.set('Cache-Control', 'no-store');
     applyCookieMutations(res, origin, result.cookies);
     return res;
   } catch (error) {
     const reason =
       error instanceof Error ? error.message : 'Google OAuth is not configured.';
-    return NextResponse.redirect(
+    const res = NextResponse.redirect(
       buildFrontendRedirectUrl(
         returnTo || '/packets',
         { gmail: 'error', reason },
         origin
       )
     );
+    res.headers.set('Cache-Control', 'no-store');
+    return res;
   }
 }

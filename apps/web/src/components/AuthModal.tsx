@@ -98,6 +98,7 @@ export function AuthModal({
     null
   );
   const [resendCooldown, setResendCooldown] = useState(0);
+  const [cooldownEmail, setCooldownEmail] = useState<string | null>(null);
   const [challengeInvalidated, setChallengeInvalidated] = useState<
     'locked' | 'expired' | 'used' | null
   >(null);
@@ -125,12 +126,26 @@ export function AuthModal({
   }, [open, onClose]);
 
   useEffect(() => {
-    if (resendCooldown <= 0) return;
+    if (resendCooldown <= 0) {
+      setCooldownEmail(null);
+      return;
+    }
     const timer = window.setInterval(() => {
       setResendCooldown((prev) => (prev > 1 ? prev - 1 : 0));
     }, 1000);
     return () => window.clearInterval(timer);
   }, [resendCooldown]);
+
+  useEffect(() => {
+    if (!session?.authenticated) return;
+    setStep('email');
+    setOtpCode('');
+    setOtpSendResult(null);
+    setChallengeInvalidated(null);
+    setResendCooldown(0);
+    setCooldownEmail(null);
+    setError(null);
+  }, [session?.authenticated]);
 
   useEffect(() => {
     if (!open) {
@@ -155,6 +170,12 @@ export function AuthModal({
       window.location.assign(url);
     } catch (err) {
       setGoogleLoading(false);
+      if (
+        err instanceof AuthApiError &&
+        err.code === 'GOOGLE_OAUTH_NOT_CONFIGURED'
+      ) {
+        onRetrySession?.();
+      }
       setError(
         err instanceof Error
           ? err.message
@@ -180,9 +201,16 @@ export function AuthModal({
       setChallengeInvalidated(null);
       setStep('verify');
       setResendCooldown(res.resendAfterSeconds);
+      setCooldownEmail(res.email);
     } catch (err) {
-      if (err instanceof AuthApiError && err.retryAfterSeconds) {
-        setResendCooldown(err.retryAfterSeconds);
+      if (err instanceof AuthApiError) {
+        if (err.retryAfterSeconds) {
+          setResendCooldown(err.retryAfterSeconds);
+          setCooldownEmail(cleaned);
+        }
+        if (err.code === 'SMTP_NOT_CONFIGURED') {
+          onRetrySession?.();
+        }
       }
       setError(
         err instanceof Error
@@ -269,6 +297,10 @@ export function AuthModal({
   const missingSmtpVars = session?.missingSmtpEnvVars ?? [];
   const invalidSmtpVars = session?.invalidSmtpEnvVars ?? [];
   const checkingSession = sessionLoading && !session;
+  const emailStepCooldown =
+    resendCooldown > 0 && cooldownEmail === emailInput.trim().toLowerCase()
+      ? resendCooldown
+      : 0;
 
   return (
     <AnimatePresence>
@@ -494,16 +526,23 @@ export function AuthModal({
                         disabled={
                           sendingOtp ||
                           !session ||
-                          otpDeliveryMode === 'unconfigured'
+                          otpDeliveryMode === 'unconfigured' ||
+                          emailStepCooldown > 0
                         }
-                        className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent-primary)] px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-60"
+                        className="tabular-nums inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent-primary)] px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         {sendingOtp ? (
                           <Loader2 className="h-4 w-4 animate-spin" />
                         ) : (
                           <Mail className="h-4 w-4" />
                         )}
-                        <span>{sendingOtp ? 'Sending OTP...' : 'Send OTP'}</span>
+                        <span>
+                          {sendingOtp
+                            ? 'Sending OTP...'
+                            : emailStepCooldown > 0
+                              ? `Wait ${emailStepCooldown}s`
+                              : 'Send OTP'}
+                        </span>
                       </button>
 
                       {otpDeliveryMode === 'smtp' ? (

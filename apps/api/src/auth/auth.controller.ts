@@ -25,6 +25,7 @@ export class AuthController {
 
   @Get('google/url')
   getGoogleUrl(
+    @Headers() headers: Record<string, string | string[] | undefined>,
     @Res({ passthrough: true }) res: Response,
     @Query('returnTo') returnTo?: string,
     @Query('includeGmail') includeGmail?: string
@@ -34,13 +35,15 @@ export class AuthController {
       returnTo,
       includeGmail: includeGmail !== 'false',
       flow: 'signin',
+      headers,
     });
-    this.authService.applyCookies(res, result.cookies);
+    this.authService.applyCookies(res, result.cookies, headers);
     return { url: result.url, state: result.state };
   }
 
   @Get('google/start')
   startGoogleSignIn(
+    @Headers() headers: Record<string, string | string[] | undefined>,
     @Res() res: Response,
     @Query('returnTo') returnTo?: string,
     @Query('includeGmail') includeGmail?: string
@@ -51,8 +54,9 @@ export class AuthController {
         returnTo,
         includeGmail: includeGmail !== 'false',
         flow: 'signin',
+        headers,
       });
-      this.authService.applyCookies(res, result.cookies);
+      this.authService.applyCookies(res, result.cookies, headers);
       res.redirect(result.url);
     } catch (error) {
       const reason =
@@ -84,7 +88,7 @@ export class AuthController {
       oauthError,
       defaultFlow: 'signin',
     });
-    this.authService.applyCookies(res, cookies);
+    this.authService.applyCookies(res, cookies, headers);
     res.redirect(redirectUrl);
   }
 
@@ -97,7 +101,7 @@ export class AuthController {
     res.setHeader('Cache-Control', 'no-store');
     try {
       const result = await this.authService.sendEmailOtp(headers, body.email);
-      this.authService.applyCookies(res, result.cookies);
+      this.authService.applyCookies(res, result.cookies, headers);
       return result.response;
     } catch (error) {
       if (error instanceof OtpAuthException) {
@@ -105,7 +109,7 @@ export class AuthController {
           res.setHeader('Retry-After', String(error.retryAfterSeconds));
         }
         if (error.cookies?.length) {
-          this.authService.applyCookies(res, error.cookies);
+          this.authService.applyCookies(res, error.cookies, headers);
         }
       }
       throw error;
@@ -121,11 +125,11 @@ export class AuthController {
     res.setHeader('Cache-Control', 'no-store');
     try {
       const result = await this.authService.verifyEmailOtp(headers, body);
-      this.authService.applyCookies(res, result.cookies);
+      this.authService.applyCookies(res, result.cookies, headers);
       return result.response;
     } catch (error) {
       if (error instanceof OtpAuthException && error.cookies?.length) {
-        this.authService.applyCookies(res, error.cookies);
+        this.authService.applyCookies(res, error.cookies, headers);
       }
       throw error;
     }
@@ -138,7 +142,7 @@ export class AuthController {
   ): Promise<{ signedOut: boolean }> {
     res.setHeader('Cache-Control', 'no-store');
     const result = await this.authService.signOut(headers);
-    this.authService.applyCookies(res, result.cookies);
+    this.authService.applyCookies(res, result.cookies, headers);
     return { signedOut: result.signedOut };
   }
 }

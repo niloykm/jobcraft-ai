@@ -2133,7 +2133,11 @@ export default function ApplicationPacketsPage() {
                                   authSession.user?.provider === 'email_otp'
                                   ? 'Link your Gmail account with gmail.compose so 1-click draft creation attaches your tailored PDF resume while keeping your Email OTP workspace.'
                                   : 'Sign in once with Google so 1-click draft creation automatically attaches your tailored PDF resume without double login.'
-                                : 'Google OAuth env vars are not set yet. Clicking below downloads your PDF resume, copies the draft, and opens Gmail compose cleanly.'}
+                                : gmailStatus?.invalidEnvVars?.length
+                                  ? `Google OAuth env var(s) have invalid format (${gmailStatus.invalidEnvVars.join(', ')}). Clicking below downloads your PDF resume, copies the draft, and opens Gmail compose cleanly.`
+                                  : gmailStatus?.missingEnvVars?.length
+                                    ? `Missing Google OAuth env var(s) (${gmailStatus.missingEnvVars.join(', ')}). Clicking below downloads your PDF resume, copies the draft, and opens Gmail compose cleanly.`
+                                    : 'Google OAuth env vars are not set yet. Clicking below downloads your PDF resume, copies the draft, and opens Gmail compose cleanly.'}
                           </p>
                         </div>
 

@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AUTH_UPDATED_EVENT,
   fetchAuthSession,
@@ -109,23 +109,35 @@ export function AppShell({ children }: { children: ReactNode }) {
     message: string;
   } | null>(null);
   const [summary, setSummary] = useState<WorkspaceSummary>(INITIAL_SUMMARY);
+  const authSessionRef = useRef<AuthSessionState | null>(null);
 
-  const refreshAuthSession = useCallback(async () => {
-    setSessionLoading(true);
-    setSessionError(null);
-    try {
-      const session = await fetchAuthSession();
-      setAuthSession(session);
-    } catch (err) {
-      setSessionError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to check authentication configuration.'
-      );
-    } finally {
-      setSessionLoading(false);
-    }
-  }, []);
+  useEffect(() => {
+    authSessionRef.current = authSession;
+  }, [authSession]);
+
+  const refreshAuthSession = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!options?.silent) {
+        setSessionLoading(true);
+      }
+      setSessionError(null);
+      try {
+        const session = await fetchAuthSession();
+        setAuthSession(session);
+      } catch (err) {
+        setSessionError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to check authentication configuration.'
+        );
+      } finally {
+        if (!options?.silent) {
+          setSessionLoading(false);
+        }
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.location.search) {
@@ -202,10 +214,12 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (authModalOpen && !authSession && !sessionLoading) {
-      void refreshAuthSession();
+    if (!authModalOpen) return;
+    const current = authSessionRef.current;
+    if (!current?.authenticated) {
+      void refreshAuthSession({ silent: Boolean(current) });
     }
-  }, [authModalOpen, authSession, sessionLoading, refreshAuthSession]);
+  }, [authModalOpen, refreshAuthSession]);
 
   useEffect(() => {
     let active = true;

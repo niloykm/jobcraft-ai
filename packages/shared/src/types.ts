@@ -167,6 +167,7 @@ export interface SendEmailOtpResponse {
   message: string;
   devCode?: string;
   missingSmtpEnvVars?: string[];
+  invalidSmtpEnvVars?: string[];
 }
 
 export interface VerifyEmailOtpRequest {

@@ -15,14 +15,16 @@ export async function POST(req: Request) {
   try {
     const dto = (await req.json()) as CreateGmailDraftRequest;
     const { cookies, ...result } = await createGmailDraftServer(dto, req);
-    const res = NextResponse.json(result);
+    const res = NextResponse.json(result, {
+      headers: { 'Cache-Control': 'no-store' },
+    });
     applyCookieMutations(res, origin, cookies);
     return res;
   } catch (error) {
     if (error instanceof GmailApiError) {
       return NextResponse.json(
         { message: error.message, code: error.code },
-        { status: error.statusCode }
+        { status: error.statusCode, headers: { 'Cache-Control': 'no-store' } }
       );
     }
     return NextResponse.json(
@@ -30,7 +32,7 @@ export async function POST(req: Request) {
         message:
           error instanceof Error ? error.message : 'Unable to create Gmail draft.',
       },
-      { status: 400 }
+      { status: 400, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 }

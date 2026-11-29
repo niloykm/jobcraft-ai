@@ -183,17 +183,26 @@ async function resolveAccessToken(
     );
   }
 
-  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      client_id: cfg.clientId,
-      client_secret: cfg.clientSecret,
-      refresh_token: refreshToken,
-      grant_type: 'refresh_token',
-    }),
-    signal: AbortSignal.timeout(10000),
-  });
+  let tokenRes: Response;
+  try {
+    tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: cfg.clientId,
+        client_secret: cfg.clientSecret,
+        refresh_token: refreshToken,
+        grant_type: 'refresh_token',
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch {
+    throw new GmailApiError(
+      'Unable to reach Google OAuth token endpoint to refresh Gmail access. Please try again.',
+      502,
+      'GMAIL_UPSTREAM_ERROR'
+    );
+  }
 
   const tokenData = (await tokenRes.json().catch(() => ({}))) as GoogleTokenResponse;
   if (!tokenRes.ok || !tokenData.access_token) {
@@ -281,20 +290,29 @@ export async function createGmailDraftServer(
   }
 
   const rawEncoded = Buffer.from(rawMime, 'utf8').toString('base64url');
-  const postDraft = async (accessToken: string) =>
-    fetch('https://gmail.googleapis.com/gmail/v1/users/me/drafts', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        message: {
-          raw: rawEncoded,
+  const postDraft = async (accessToken: string) => {
+    try {
+      return await fetch('https://gmail.googleapis.com/gmail/v1/users/me/drafts', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
         },
-      }),
-      signal: AbortSignal.timeout(10000),
-    });
+        body: JSON.stringify({
+          message: {
+            raw: rawEncoded,
+          },
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+    } catch {
+      throw new GmailApiError(
+        'Unable to reach Gmail API to create draft. Please try again.',
+        502,
+        'GMAIL_UPSTREAM_ERROR'
+      );
+    }
+  };
 
   let tokenInfo = await resolveAccessToken(req, false);
   let draftRes = await postDraft(tokenInfo.accessToken);

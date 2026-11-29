@@ -32,7 +32,7 @@ export interface AuthSessionSecretStatus {
 const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/;
 const WHITESPACE_OR_CONTROL_RE = /[\s\u0000-\u001F\u007F]/;
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-const DISPLAY_EMAIL_RE = /^[^<>]+<\s*[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}\s*>$/;
+const DISPLAY_EMAIL_RE = /^[^<>]*<\s*[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}\s*>$/;
 
 function defaultProcessEnv(): EnvRecord {
   return (
@@ -130,7 +130,11 @@ export function resolveSmtpEnv(
 
   if (!host) {
     missingEnvVars.push('SMTP_HOST');
-  } else if (host.includes('://') || WHITESPACE_OR_CONTROL_RE.test(host)) {
+  } else if (
+    host.includes('://') ||
+    WHITESPACE_OR_CONTROL_RE.test(host) ||
+    (!/^\[.*\]$/.test(host) && /:\d+$/.test(host))
+  ) {
     invalidEnvVars.push('SMTP_HOST');
   }
 

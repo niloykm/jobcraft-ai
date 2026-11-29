@@ -45,6 +45,8 @@ const OTP_RATE_WINDOW_MS = 15 * 60 * 1000;
 const OTP_MAX_SENDS_PER_WINDOW = 5;
 const OTP_MAX_VERIFY_ATTEMPTS = 5;
 
+let warnedApiProdFallbackSecret = false;
+
 export class OtpAuthException extends HttpException {
   readonly cookies?: CookieMutation[];
   readonly retryAfterSeconds?: number;
@@ -89,6 +91,7 @@ interface SignedOAuthStatePayload {
   flow: 'signin' | 'gmail';
   includeGmail: boolean;
   codeVerifier: string;
+  redirectUri?: string;
   createdAt: number;
 }
 
@@ -137,6 +140,17 @@ export function getAuthSecret(): string {
     process.env.GMAIL_CLIENT_SECRET?.trim();
   if (clientSecret) {
     return createHash('sha256').update(`jc-session:${clientSecret}`).digest('hex');
+  }
+
+  if (
+    !warnedApiProdFallbackSecret &&
+    (process.env.NODE_ENV === 'production' ||
+      process.env.VERCEL_ENV?.trim().toLowerCase() === 'production')
+  ) {
+    warnedApiProdFallbackSecret = true;
+    console.warn(
+      '[Auth:api] AUTH_SESSION_SECRET is not set in production; using local fallback key. Set a 32+ char AUTH_SESSION_SECRET.'
+    );
   }
 
   return 'jobcraft-local-dev-session-key';
@@ -365,10 +379,23 @@ export class AuthService {
     return this.getFrontendOrigin();
   }
 
-  getOAuthConfig(): GoogleOAuthEnvResult {
+  getOAuthConfig(
+    headers?: Record<string, string | string[] | undefined>
+  ): GoogleOAuthEnvResult {
     const port = process.env.API_PORT?.trim() || '4000';
+    const readHeader = (name: string) => {
+      if (!headers) return undefined;
+      const val = headers[name.toLowerCase()] ?? headers[name];
+      return Array.isArray(val) ? val[0]?.trim() : val?.trim();
+    };
+    const hasHostHeader = Boolean(
+      readHeader('x-forwarded-host') || readHeader('host')
+    );
+    const defaultRedirectUri = hasHostHeader
+      ? `${this.getRequestHostOrigin(headers).replace(/\/$/, '')}/api/auth/google/callback`
+      : `http://localhost:${port}/api/auth/google/callback`;
     return resolveGoogleOAuthEnv(process.env, {
-      defaultRedirectUri: `http://localhost:${port}/api/auth/google/callback`,
+      defaultRedirectUri,
     });
   }
 
@@ -386,8 +413,24 @@ export class AuthService {
     return `Google OAuth is not configured (${details}). Configure GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET or sign in with Email OTP.`;
   }
 
-  applyCookies(res: Response, mutations: CookieMutation[]): void {
-    const secure = this.getFrontendOrigin().toLowerCase().startsWith('https://');
+  applyCookies(
+    res: Response,
+    mutations: CookieMutation[],
+    headers?: Record<string, string | string[] | undefined>
+  ): void {
+    const readHeader = (name: string) => {
+      if (!headers) return undefined;
+      const val = headers[name.toLowerCase()] ?? headers[name];
+      return Array.isArray(val) ? val[0]?.trim() : val?.trim();
+    };
+    const fwdProto = readHeader('x-forwarded-proto')
+      ?.split(',')[0]
+      ?.trim()
+      ?.toLowerCase();
+    const secure =
+      fwdProto === 'https' ||
+      (fwdProto !== 'http' &&
+        this.getFrontendOrigin().toLowerCase().startsWith('https://'));
     for (const m of mutations) {
       res.cookie(m.name, m.value, {
         httpOnly: true,
@@ -404,7 +447,7 @@ export class AuthService {
     auth: AuthSessionState;
     gmailTokens: GmailOAuthTokens | null;
   } {
-    const cfg = this.getOAuthConfig();
+    const cfg = this.getOAuthConfig(headers);
     const smtpCfg = getSmtpConfig();
     const otpDeliveryMode = resolveOtpDeliveryMode(process.env, {
       smtpConfigured: smtpCfg.smtpConfigured,
@@ -453,8 +496,9 @@ export class AuthService {
     returnTo?: string;
     includeGmail?: boolean;
     flow?: 'signin' | 'gmail';
+    headers?: Record<string, string | string[] | undefined>;
   }): { url: string; state: string; cookies: CookieMutation[] } {
-    const cfg = this.getOAuthConfig();
+    const cfg = this.getOAuthConfig(options.headers);
     if (!cfg.oauthConfigured) {
       throw new OtpAuthException(
         {
@@ -486,6 +530,7 @@ export class AuthService {
       flow,
       includeGmail,
       codeVerifier,
+      redirectUri: cfg.redirectUri,
       createdAt: Date.now(),
     } satisfies SignedOAuthStatePayload);
 
@@ -633,14 +678,24 @@ export class AuthService {
       };
     }
 
+    if (storeResult.status === 'missing') {
+      this.storage.recordConsumedGmailOAuthState(
+        options.state,
+        validCookieState.returnTo,
+        validCookieState.flow,
+        validCookieState.includeGmail
+      );
+    }
+
     const consumed = {
       returnTo: validCookieState.returnTo,
       flow: validCookieState.flow,
       includeGmail: validCookieState.includeGmail,
       codeVerifier: validCookieState.codeVerifier,
+      redirectUri: validCookieState.redirectUri,
     };
     const activeErrKey = consumed.flow === 'gmail' ? 'gmail' : 'auth';
-    const cfg = this.getOAuthConfig();
+    const cfg = this.getOAuthConfig(options.headers);
     if (!cfg.oauthConfigured) {
       return {
         redirectUrl: this.buildFrontendRedirectUrl(consumed.returnTo, {
@@ -651,19 +706,32 @@ export class AuthService {
       };
     }
 
-    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        code: options.code,
-        client_id: cfg.clientId,
-        client_secret: cfg.clientSecret,
-        redirect_uri: cfg.redirectUri,
-        grant_type: 'authorization_code',
-        code_verifier: consumed.codeVerifier,
-      }),
-      signal: AbortSignal.timeout(10000),
-    });
+    const tokenRedirectUri = consumed.redirectUri || cfg.redirectUri;
+    let tokenRes: globalThis.Response;
+    try {
+      tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          code: options.code,
+          client_id: cfg.clientId,
+          client_secret: cfg.clientSecret,
+          redirect_uri: tokenRedirectUri,
+          grant_type: 'authorization_code',
+          code_verifier: consumed.codeVerifier,
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+    } catch {
+      return {
+        redirectUrl: this.buildFrontendRedirectUrl(consumed.returnTo, {
+          [activeErrKey]: 'error',
+          reason:
+            'Unable to reach Google OAuth token endpoint. Please try signing in again.',
+        }),
+        cookies: [clearStateCookie],
+      };
+    }
 
     const tokenData = (await tokenRes.json().catch(() => ({}))) as GoogleTokenResponse;
     if (!tokenRes.ok || !tokenData.access_token) {
@@ -1015,9 +1083,14 @@ export class AuthService {
           expiresInSeconds: OTP_TTL_SECONDS,
           resendAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
           devCode: code,
-          missingSmtpEnvVars: smtpCfg.missingEnvVars,
+          missingSmtpEnvVars:
+            smtpCfg.missingEnvVars.length > 0 ? smtpCfg.missingEnvVars : undefined,
+          invalidSmtpEnvVars:
+            smtpCfg.invalidEnvVars.length > 0 ? smtpCfg.invalidEnvVars : undefined,
           message:
-            'SMTP env vars are not configured on this local server. Use the local verification code below to complete sign-in, or configure SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and MAIL_FROM for live email delivery.',
+            smtpCfg.invalidEnvVars.length > 0
+              ? `SMTP configuration has invalid env var(s): ${smtpCfg.invalidEnvVars.join(', ')}. Using local preview verification code below.`
+              : 'SMTP env vars are not configured on this local server. Use the local verification code below to complete sign-in, or configure SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and MAIL_FROM for live email delivery.',
         };
 
     return {
@@ -1131,9 +1204,23 @@ export class AuthService {
       );
     }
 
+    const fallbackEntry = {
+      challengeId: activeChallenge.challengeId,
+      email,
+      salt: activeChallenge.salt,
+      codeHash: activeChallenge.codeHash,
+      expiresAt: activeChallenge.expiresAt,
+      issuedAt: activeChallenge.issuedAt,
+      attempts: activeChallenge.attempts,
+    };
+
     const now = Date.now();
     if (now > activeChallenge.expiresAt) {
-      this.storage.consumeEmailOtpChallenge(activeChallenge.challengeId, 'expired');
+      this.storage.consumeEmailOtpChallenge(
+        activeChallenge.challengeId,
+        'expired',
+        fallbackEntry
+      );
       throw new OtpAuthException(
         {
           message:
@@ -1146,7 +1233,11 @@ export class AuthService {
     }
 
     if (activeChallenge.attempts >= OTP_MAX_VERIFY_ATTEMPTS) {
-      this.storage.consumeEmailOtpChallenge(activeChallenge.challengeId, 'locked');
+      this.storage.consumeEmailOtpChallenge(
+        activeChallenge.challengeId,
+        'locked',
+        fallbackEntry
+      );
       throw new OtpAuthException(
         {
           message:
@@ -1172,10 +1263,17 @@ export class AuthService {
 
     if (!matched) {
       const nextAttempts = activeChallenge.attempts + 1;
-      this.storage.incrementEmailOtpAttempts(activeChallenge.challengeId);
+      this.storage.incrementEmailOtpAttempts(
+        activeChallenge.challengeId,
+        fallbackEntry
+      );
 
       if (nextAttempts >= OTP_MAX_VERIFY_ATTEMPTS) {
-        this.storage.consumeEmailOtpChallenge(activeChallenge.challengeId, 'locked');
+        this.storage.consumeEmailOtpChallenge(
+          activeChallenge.challengeId,
+          'locked',
+          { ...fallbackEntry, attempts: nextAttempts }
+        );
         throw new OtpAuthException(
           {
             message:
@@ -1223,7 +1321,11 @@ export class AuthService {
       );
     }
 
-    this.storage.consumeEmailOtpChallenge(activeChallenge.challengeId, 'used');
+    this.storage.consumeEmailOtpChallenge(
+      activeChallenge.challengeId,
+      'used',
+      fallbackEntry
+    );
 
     const workspaceKey = `email:${email}`;
     const storedTokens = this.storage.getGmailTokens(workspaceKey);
@@ -1234,7 +1336,7 @@ export class AuthService {
         : null;
     const gmailTokens = storedTokens ?? cookieTokens;
 
-    const cfg = this.getOAuthConfig();
+    const cfg = this.getOAuthConfig(headers);
     const smtpCfg = getSmtpConfig();
     const otpDeliveryMode = resolveOtpDeliveryMode(process.env, {
       smtpConfigured: smtpCfg.smtpConfigured,
@@ -1302,6 +1404,7 @@ export class AuthService {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({ token: revokeToken }),
+          signal: AbortSignal.timeout(5000),
         });
       } catch {
         // best-effort token revocation

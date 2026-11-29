@@ -1,10 +1,11 @@
-import { Controller, Get, Headers } from '@nestjs/common';
+import { Controller, Get, Headers, Res } from '@nestjs/common';
 import {
   resolveAuthSessionSecretStatus,
   resolveBrandConfig,
   resolveOtpDeliveryMode,
   type HealthResponse,
 } from '@jobcraft/shared';
+import type { Response } from 'express';
 import { AuthService } from '../auth/auth.service';
 import { getSmtpConfig } from '../auth/mailer';
 import { getApiEntitlementMode } from '../common/entitlements';
@@ -19,8 +20,10 @@ export class HealthController {
 
   @Get()
   getHealth(
-    @Headers() headers: Record<string, string | string[] | undefined>
+    @Headers() headers: Record<string, string | string[] | undefined>,
+    @Res({ passthrough: true }) res: Response
   ): HealthResponse {
+    res.setHeader('Cache-Control', 'no-store');
     const brand = resolveBrandConfig(process.env);
     const gmailStatus = this.gmailService.getStatus(headers);
     const smtpCfg = getSmtpConfig();
