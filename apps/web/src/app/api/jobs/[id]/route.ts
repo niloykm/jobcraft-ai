@@ -1,13 +1,15 @@
 import { NextResponse } from 'next/server';
+import { resolveRequestSession } from '@/lib/server/auth';
 import { deleteStoredJob } from '@/lib/server/store';
 
 export const dynamic = 'force-dynamic';
 
 export async function DELETE(
-  _req: Request,
+  req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
-  deleteStoredJob(id);
+  const { workspaceKey } = resolveRequestSession(req);
+  deleteStoredJob(id, workspaceKey);
   return NextResponse.json({ deleted: true, id });
 }

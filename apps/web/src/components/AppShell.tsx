@@ -1,24 +1,30 @@
 'use client';
 
-import type { HealthResponse } from '@jobcraft/shared';
+import type { AuthSessionState, HealthResponse } from '@jobcraft/shared';
 import { motion } from 'framer-motion';
 import {
+  AlertCircle,
   Briefcase,
   Check,
+  CheckCircle2,
   ChevronRight,
   FileCheck2,
   FolderGit2,
+  X,
 } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
 import {
+  AUTH_UPDATED_EVENT,
+  fetchAuthSession,
   fetchHealth,
   readWorkspaceSummary,
   WORKSPACE_UPDATED_EVENT,
   type WorkspaceSummary,
 } from '@/lib/api';
 import { brandConfig, safeHttpHref } from '@/lib/brand';
+import { AccountMenu } from './AccountMenu';
 
 const NAV_ITEMS = [
   { href: '/', label: 'Job Intake', mobileLabel: 'Intake', icon: Briefcase },
@@ -85,7 +91,49 @@ export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [apiOffline, setApiOffline] = useState(false);
+  const [authSession, setAuthSession] = useState<AuthSessionState | null>(null);
+  const [authBanner, setAuthBanner] = useState<{
+    tone: 'success' | 'error';
+    message: string;
+  } | null>(null);
   const [summary, setSummary] = useState<WorkspaceSummary>(INITIAL_SUMMARY);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.location.search) {
+      const params = new URLSearchParams(window.location.search);
+      const authState = params.get('auth');
+      const reason = params.get('reason');
+      if (authState === 'signed_in') {
+        setAuthBanner({
+          tone: 'success',
+          message:
+            'Signed in with Google. Your profile, saved packets, and Gmail draft access are synced to your session.',
+        });
+        params.delete('auth');
+        params.delete('reason');
+        const nextQuery = params.toString();
+        window.history.replaceState(
+          {},
+          '',
+          `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}`
+        );
+      } else if (authState === 'error') {
+        setAuthBanner({
+          tone: 'error',
+          message:
+            reason || 'Google Sign-In could not be completed. Demo Mode remains active.',
+        });
+        params.delete('auth');
+        params.delete('reason');
+        const nextQuery = params.toString();
+        window.history.replaceState(
+          {},
+          '',
+          `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}`
+        );
+      }
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -99,6 +147,16 @@ export function AppShell({ children }: { children: ReactNode }) {
         if (!active) return;
         setApiOffline(true);
       });
+
+    fetchAuthSession()
+      .then((session) => {
+        if (!active) return;
+        setAuthSession(session);
+      })
+      .catch(() => {
+        // remain gracefully in demo fallback when offline
+      });
+
     return () => {
       active = false;
     };
@@ -108,9 +166,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     const syncSummary = () => setSummary(readWorkspaceSummary());
     syncSummary();
     window.addEventListener(WORKSPACE_UPDATED_EVENT, syncSummary);
+    window.addEventListener(AUTH_UPDATED_EVENT, syncSummary);
     window.addEventListener('storage', syncSummary);
     return () => {
       window.removeEventListener(WORKSPACE_UPDATED_EVENT, syncSummary);
+      window.removeEventListener(AUTH_UPDATED_EVENT, syncSummary);
       window.removeEventListener('storage', syncSummary);
     };
   }, [pathname]);
@@ -126,10 +186,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     <div className="flex min-h-screen flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <header className="sticky top-0 z-40 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95 backdrop-blur-xs">
         <div className="mx-auto flex max-w-6xl flex-col gap-3 px-4 py-3 lg:flex-row lg:items-center lg:justify-between sm:px-6">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center justify-between gap-2 lg:contents">
             <Link
               href="/"
-              className="inline-flex items-center gap-2.5 rounded-lg py-0.5 pr-2"
+              className="order-1 inline-flex min-w-0 items-center gap-2.5 rounded-lg py-0.5 pr-1"
             >
               <span
                 aria-hidden="true"
@@ -137,24 +197,31 @@ export function AppShell({ children }: { children: ReactNode }) {
               >
                 {brandConfig.logoMonogram}
               </span>
-              <span className="flex flex-col">
-                <span className="text-sm font-bold tracking-tight text-[var(--text-primary)]">
+              <span className="flex min-w-0 flex-col">
+                <span className="truncate text-sm font-bold tracking-tight text-[var(--text-primary)]">
                   {brandConfig.productName}
                 </span>
-                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                <span className="truncate font-mono text-[11px] text-[var(--text-muted)]">
                   {brandConfig.tagline}
                 </span>
               </span>
             </Link>
 
-            <div className="min-h-6 lg:hidden">
+            <div className="order-2 flex shrink-0 items-center justify-end gap-1.5 sm:gap-2 lg:order-3">
               <UtilityStatusBadge health={health} apiOffline={apiOffline} />
+              <AccountMenu
+                session={authSession}
+                onSessionChange={setAuthSession}
+                onAuthError={(message) =>
+                  setAuthBanner({ tone: 'error', message })
+                }
+              />
             </div>
           </div>
 
           <nav
             aria-label="Primary navigation"
-            className="grid grid-cols-3 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-1 sm:flex sm:items-center sm:self-start lg:self-auto"
+            className="order-3 grid w-full grid-cols-3 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-1 sm:flex sm:items-center lg:order-2 lg:w-auto"
           >
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
@@ -184,14 +251,39 @@ export function AppShell({ children }: { children: ReactNode }) {
               );
             })}
           </nav>
-
-          <div className="hidden min-w-[132px] justify-end lg:flex">
-            <UtilityStatusBadge health={health} apiOffline={apiOffline} />
-          </div>
         </div>
       </header>
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 sm:py-8">
+        {authBanner && (
+          <div
+            role={authBanner.tone === 'error' ? 'alert' : 'status'}
+            className={`mb-5 flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+              authBanner.tone === 'success'
+                ? 'border-[var(--success)]/30 bg-[var(--success-bg)] text-[var(--success)]'
+                : 'border-[var(--danger)]/30 bg-[var(--danger-bg)] text-[var(--danger)]'
+            }`}
+          >
+            <div className="flex items-start gap-2">
+              {authBanner.tone === 'success' ? (
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+              ) : (
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              )}
+              <span className="leading-relaxed font-medium">
+                {authBanner.message}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAuthBanner(null)}
+              aria-label="Dismiss notification"
+              className="rounded p-0.5 opacity-80 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
         <WorkflowStepper pathname={pathname} summary={summary} />
         {children}
       </main>
@@ -307,7 +399,7 @@ function WorkflowStepper({
               {activeStep?.stepNumber}
             </span>
             <span className="truncate font-semibold text-[var(--text-primary)]">
-              {activeStep?.title}
+              {activeStep?.shortTitle}
             </span>
           </div>
           <span className="tabular-nums shrink-0 font-mono text-[11px] text-[var(--text-muted)]">
@@ -421,7 +513,8 @@ function UtilityStatusBadge({
         className="inline-flex items-center gap-1.5 rounded-full border border-[var(--danger)]/25 bg-[var(--danger-bg)] px-2.5 py-1 text-xs font-medium whitespace-nowrap text-[var(--danger)]"
       >
         <span className="h-1.5 w-1.5 rounded-full bg-[var(--danger)]" />
-        Service Offline
+        <span className="hidden sm:inline">Service Offline</span>
+        <span className="sm:hidden">Offline</span>
       </motion.span>
     );
   }
@@ -436,7 +529,8 @@ function UtilityStatusBadge({
         className="inline-flex items-center gap-1.5 rounded-full border border-[var(--success)]/25 bg-[var(--success-bg)] px-2.5 py-1 text-xs font-medium whitespace-nowrap text-[var(--success)]"
       >
         <span className="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
-        AI Assisted
+        <span className="hidden sm:inline">AI Assisted</span>
+        <span className="sm:hidden">AI</span>
       </motion.span>
     );
   }
@@ -450,7 +544,8 @@ function UtilityStatusBadge({
       className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium whitespace-nowrap text-[var(--text-secondary)]"
     >
       <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-primary)]" />
-      Standard Engine
+      <span className="hidden sm:inline">Standard Engine</span>
+      <span className="sm:hidden">Standard</span>
     </motion.span>
   );
 }

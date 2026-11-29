@@ -8,29 +8,55 @@ import type {
   ParsedJobPost,
 } from '@jobcraft/shared';
 
+export const DEFAULT_WORKSPACE_KEY = 'demo';
+
 interface GmailOAuthStateEntry {
   state: string;
   returnTo: string;
+  flow?: 'signin' | 'gmail';
+  includeGmail?: boolean;
   createdAt: number;
 }
 
-interface StoreData {
+interface WorkspaceData {
   profile: CandidateProfile | null;
   jobs: ParsedJobPost[];
   applications: ApplicationPacket[];
+  gmailTokens?: GmailOAuthTokens | null;
+}
+
+interface StoreData {
+  workspaces?: Record<string, WorkspaceData>;
+  profile?: CandidateProfile | null;
+  jobs?: ParsedJobPost[];
+  applications?: ApplicationPacket[];
   gmailTokens?: GmailOAuthTokens | null;
   gmailOAuthStates?: GmailOAuthStateEntry[];
 }
 
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 
+function emptyWorkspace(): WorkspaceData {
+  return {
+    profile: null,
+    jobs: [],
+    applications: [],
+    gmailTokens: null,
+  };
+}
+
 const DEFAULT_STORE: StoreData = {
-  profile: null,
-  jobs: [],
-  applications: [],
-  gmailTokens: null,
+  workspaces: {
+    [DEFAULT_WORKSPACE_KEY]: emptyWorkspace(),
+  },
   gmailOAuthStates: [],
 };
+
+function sanitizeWorkspaceKey(raw?: string): string {
+  const cleaned = raw?.trim();
+  if (!cleaned) return DEFAULT_WORKSPACE_KEY;
+  return cleaned.slice(0, 128);
+}
 
 @Injectable()
 export class StorageService {
@@ -51,22 +77,46 @@ export class StorageService {
     }
   }
 
-  private readStore(): StoreData {
-    this.ensureStore();
-    try {
-      const raw = readFileSync(this.storePath, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<StoreData>;
-      return {
+  private normalizeStore(parsed: Partial<StoreData>): StoreData {
+    const workspaces: Record<string, WorkspaceData> = {};
+
+    if (parsed.workspaces && typeof parsed.workspaces === 'object') {
+      for (const [key, ws] of Object.entries(parsed.workspaces)) {
+        if (!ws || typeof ws !== 'object') continue;
+        workspaces[key] = {
+          profile: ws.profile ?? null,
+          jobs: Array.isArray(ws.jobs) ? ws.jobs : [],
+          applications: Array.isArray(ws.applications) ? ws.applications : [],
+          gmailTokens: ws.gmailTokens ?? null,
+        };
+      }
+    }
+
+    if (!workspaces[DEFAULT_WORKSPACE_KEY]) {
+      workspaces[DEFAULT_WORKSPACE_KEY] = {
         profile: parsed.profile ?? null,
         jobs: Array.isArray(parsed.jobs) ? parsed.jobs : [],
         applications: Array.isArray(parsed.applications)
           ? parsed.applications
           : [],
         gmailTokens: parsed.gmailTokens ?? null,
-        gmailOAuthStates: Array.isArray(parsed.gmailOAuthStates)
-          ? parsed.gmailOAuthStates
-          : [],
       };
+    }
+
+    return {
+      workspaces,
+      gmailOAuthStates: Array.isArray(parsed.gmailOAuthStates)
+        ? parsed.gmailOAuthStates
+        : [],
+    };
+  }
+
+  private readStore(): StoreData {
+    this.ensureStore();
+    try {
+      const raw = readFileSync(this.storePath, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<StoreData>;
+      return this.normalizeStore(parsed);
     } catch {
       return { ...DEFAULT_STORE };
     }
@@ -77,95 +127,134 @@ export class StorageService {
     writeFileSync(this.storePath, JSON.stringify(data, null, 2), 'utf8');
   }
 
-  getProfile(): CandidateProfile | null {
-    return this.readStore().profile;
+  private getWorkspace(store: StoreData, workspaceKey?: string): WorkspaceData {
+    const key = sanitizeWorkspaceKey(workspaceKey);
+    return store.workspaces?.[key] ?? emptyWorkspace();
   }
 
-  saveProfile(profile: CandidateProfile): CandidateProfile {
+  private updateWorkspace(
+    workspaceKey: string | undefined,
+    updater: (ws: WorkspaceData) => WorkspaceData
+  ): WorkspaceData {
+    const key = sanitizeWorkspaceKey(workspaceKey);
     const store = this.readStore();
-    store.profile = profile;
-    this.writeStore(store);
+    const current = this.getWorkspace(store, key);
+    const updated = updater(current);
+    this.writeStore({
+      ...store,
+      workspaces: {
+        ...(store.workspaces ?? {}),
+        [key]: updated,
+      },
+    });
+    return updated;
+  }
+
+  getProfile(workspaceKey = DEFAULT_WORKSPACE_KEY): CandidateProfile | null {
+    return this.getWorkspace(this.readStore(), workspaceKey).profile;
+  }
+
+  saveProfile(
+    profile: CandidateProfile,
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): CandidateProfile {
+    this.updateWorkspace(workspaceKey, (ws) => ({ ...ws, profile }));
     return profile;
   }
 
-  clearProfile(): void {
-    const store = this.readStore();
-    store.profile = null;
-    this.writeStore(store);
+  clearProfile(workspaceKey = DEFAULT_WORKSPACE_KEY): void {
+    this.updateWorkspace(workspaceKey, (ws) => ({ ...ws, profile: null }));
   }
 
-  getJobs(): ParsedJobPost[] {
-    return this.readStore().jobs;
+  getJobs(workspaceKey = DEFAULT_WORKSPACE_KEY): ParsedJobPost[] {
+    return this.getWorkspace(this.readStore(), workspaceKey).jobs;
   }
 
-  getJobById(id: string): ParsedJobPost | undefined {
-    return this.readStore().jobs.find((job) => job.id === id);
+  getJobById(
+    id: string,
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): ParsedJobPost | undefined {
+    return this.getJobs(workspaceKey).find((job) => job.id === id);
   }
 
-  saveJob(job: ParsedJobPost): ParsedJobPost {
-    const store = this.readStore();
-    store.jobs = [job, ...store.jobs.filter((item) => item.id !== job.id)].slice(
-      0,
-      40
-    );
-    this.writeStore(store);
+  saveJob(
+    job: ParsedJobPost,
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): ParsedJobPost {
+    this.updateWorkspace(workspaceKey, (ws) => ({
+      ...ws,
+      jobs: [job, ...ws.jobs.filter((item) => item.id !== job.id)].slice(0, 40),
+    }));
     return job;
   }
 
-  deleteJob(id: string): boolean {
-    const store = this.readStore();
-    const next = store.jobs.filter((item) => item.id !== id);
-    if (next.length === store.jobs.length) return false;
-    store.jobs = next;
-    this.writeStore(store);
-    return true;
+  deleteJob(id: string, workspaceKey = DEFAULT_WORKSPACE_KEY): boolean {
+    let deleted = false;
+    this.updateWorkspace(workspaceKey, (ws) => {
+      const next = ws.jobs.filter((item) => item.id !== id);
+      if (next.length !== ws.jobs.length) deleted = true;
+      return { ...ws, jobs: next };
+    });
+    return deleted;
   }
 
-  getApplications(): ApplicationPacket[] {
-    return this.readStore().applications;
+  getApplications(workspaceKey = DEFAULT_WORKSPACE_KEY): ApplicationPacket[] {
+    return this.getWorkspace(this.readStore(), workspaceKey).applications;
   }
 
-  getApplicationById(id: string): ApplicationPacket | undefined {
-    return this.readStore().applications.find((app) => app.id === id);
+  getApplicationById(
+    id: string,
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): ApplicationPacket | undefined {
+    return this.getApplications(workspaceKey).find((app) => app.id === id);
   }
 
-  saveApplication(packet: ApplicationPacket): ApplicationPacket {
-    const store = this.readStore();
-    store.applications = [
-      packet,
-      ...store.applications.filter((item) => item.id !== packet.id),
-    ].slice(0, 50);
-    this.writeStore(store);
+  saveApplication(
+    packet: ApplicationPacket,
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): ApplicationPacket {
+    this.updateWorkspace(workspaceKey, (ws) => ({
+      ...ws,
+      applications: [
+        packet,
+        ...ws.applications.filter((item) => item.id !== packet.id),
+      ].slice(0, 50),
+    }));
     return packet;
   }
 
-  deleteApplication(id: string): boolean {
-    const store = this.readStore();
-    const next = store.applications.filter((item) => item.id !== id);
-    if (next.length === store.applications.length) return false;
-    store.applications = next;
-    this.writeStore(store);
-    return true;
+  deleteApplication(id: string, workspaceKey = DEFAULT_WORKSPACE_KEY): boolean {
+    let deleted = false;
+    this.updateWorkspace(workspaceKey, (ws) => {
+      const next = ws.applications.filter((item) => item.id !== id);
+      if (next.length !== ws.applications.length) deleted = true;
+      return { ...ws, applications: next };
+    });
+    return deleted;
   }
 
-  getGmailTokens(): GmailOAuthTokens | null {
-    return this.readStore().gmailTokens ?? null;
+  getGmailTokens(workspaceKey = DEFAULT_WORKSPACE_KEY): GmailOAuthTokens | null {
+    return this.getWorkspace(this.readStore(), workspaceKey).gmailTokens ?? null;
   }
 
-  saveGmailTokens(tokens: GmailOAuthTokens): GmailOAuthTokens {
-    const store = this.readStore();
-    store.gmailTokens = tokens;
-    this.writeStore(store);
+  saveGmailTokens(
+    tokens: GmailOAuthTokens,
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): GmailOAuthTokens {
+    this.updateWorkspace(workspaceKey, (ws) => ({ ...ws, gmailTokens: tokens }));
     return tokens;
   }
 
-  clearGmailTokens(): void {
-    const store = this.readStore();
-    store.gmailTokens = null;
-    this.writeStore(store);
+  clearGmailTokens(workspaceKey = DEFAULT_WORKSPACE_KEY): void {
+    this.updateWorkspace(workspaceKey, (ws) => ({ ...ws, gmailTokens: null }));
   }
 
-  saveGmailOAuthState(state: string, returnTo: string): void {
+  saveGmailOAuthState(
+    state: string,
+    returnTo: string,
+    flow: 'signin' | 'gmail' = 'gmail',
+    includeGmail = true
+  ): void {
     const store = this.readStore();
     const now = Date.now();
     const fresh = (store.gmailOAuthStates ?? []).filter(
@@ -173,12 +262,16 @@ export class StorageService {
     );
     store.gmailOAuthStates = [
       ...fresh.slice(-19),
-      { state, returnTo, createdAt: now },
+      { state, returnTo, flow, includeGmail, createdAt: now },
     ];
     this.writeStore(store);
   }
 
-  consumeGmailOAuthState(state: string): { returnTo: string } | null {
+  consumeGmailOAuthState(state: string): {
+    returnTo: string;
+    flow: 'signin' | 'gmail';
+    includeGmail: boolean;
+  } | null {
     const store = this.readStore();
     const now = Date.now();
     const entries = store.gmailOAuthStates ?? [];
@@ -189,6 +282,12 @@ export class StorageService {
       (entry) => entry.state !== state && now - entry.createdAt <= OAUTH_STATE_TTL_MS
     );
     this.writeStore(store);
-    return match ? { returnTo: match.returnTo } : null;
+    return match
+      ? {
+          returnTo: match.returnTo,
+          flow: match.flow ?? 'gmail',
+          includeGmail: match.includeGmail ?? true,
+        }
+      : null;
   }
 }

@@ -16,7 +16,11 @@ export interface AtsPdfMetadata {
 
 function sanitizeForWinAnsi(raw: string): string {
   return raw
+    .normalize('NFKC')
     .replace(/\u2014|\u2013/g, '-')
+    .replace(/\u2192/g, '->')
+    .replace(/\u2190/g, '<-')
+    .replace(/\u00B7/g, '|')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/[\u2022\u25E6\u25AA]/g, '-')

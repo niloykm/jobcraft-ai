@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { CandidateProfile, IngestProfileResponse } from '@jobcraft/shared';
+import { readSessionFromHeaders } from '../auth/auth.service';
 import { assertApiEntitlement } from '../common/entitlements';
 import { IngestProfileDto } from './dto/ingest-profile.dto';
 import { ProfileService } from './profile.service';
@@ -20,13 +21,19 @@ export class ProfileController {
   constructor(private readonly profileService: ProfileService) {}
 
   @Get()
-  getProfile(): { profile: CandidateProfile | null } {
-    return { profile: this.profileService.getProfile() };
+  getProfile(
+    @Headers() headers: Record<string, string | string[] | undefined>
+  ): { profile: CandidateProfile | null } {
+    const { workspaceKey } = readSessionFromHeaders(headers);
+    return { profile: this.profileService.getProfile(workspaceKey) };
   }
 
   @Delete()
-  clearProfile(): { cleared: boolean } {
-    this.profileService.clearProfile();
+  clearProfile(
+    @Headers() headers: Record<string, string | string[] | undefined>
+  ): { cleared: boolean } {
+    const { workspaceKey } = readSessionFromHeaders(headers);
+    this.profileService.clearProfile(workspaceKey);
     return { cleared: true };
   }
 
@@ -36,7 +43,8 @@ export class ProfileController {
     @Body() dto: IngestProfileDto
   ): Promise<IngestProfileResponse> {
     await assertApiEntitlement(headers, 'profile_ingest');
-    return this.profileService.ingest(dto);
+    const { workspaceKey } = readSessionFromHeaders(headers);
+    return this.profileService.ingest(dto, workspaceKey);
   }
 
   @Post('parse-file')

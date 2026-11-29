@@ -1,11 +1,8 @@
 import type { CreateGmailDraftRequest } from '@jobcraft/shared';
 import { NextResponse } from 'next/server';
+import { applyCookieMutations, getRequestOrigin } from '@/lib/server/auth';
 import { enforceEntitlement } from '@/lib/server/entitlements';
-import {
-  createGmailDraftServer,
-  getRequestOrigin,
-  GmailApiError,
-} from '@/lib/server/gmail';
+import { createGmailDraftServer, GmailApiError } from '@/lib/server/gmail';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -14,10 +11,13 @@ export async function POST(req: Request) {
   const denied = await enforceEntitlement(req, 'gmail_draft');
   if (denied) return denied;
 
+  const origin = getRequestOrigin(req);
   try {
     const dto = (await req.json()) as CreateGmailDraftRequest;
-    const result = await createGmailDraftServer(dto, getRequestOrigin(req));
-    return NextResponse.json(result);
+    const { cookies, ...result } = await createGmailDraftServer(dto, req);
+    const res = NextResponse.json(result);
+    applyCookieMutations(res, origin, cookies);
+    return res;
   } catch (error) {
     if (error instanceof GmailApiError) {
       return NextResponse.json(

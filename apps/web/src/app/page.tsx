@@ -2,8 +2,11 @@
 
 import {
   analyzeAtsAlignment,
+  normalizePacketStatus,
+  PACKET_STATUS_LABELS,
   type ApplicationPacket,
   type CandidateProfile,
+  type PacketStatus,
   type ParsedJobPost,
 } from '@jobcraft/shared';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -32,6 +35,7 @@ import { Accordion } from '@/components/motion/Accordion';
 import { Reveal } from '@/components/motion/Reveal';
 import { SegmentedTabs } from '@/components/motion/SegmentedTabs';
 import {
+  AUTH_UPDATED_EVENT,
   deleteJob,
   fetchApplications,
   fetchJobs,
@@ -113,23 +117,42 @@ export default function JobIntakePage() {
 
   useEffect(() => {
     let active = true;
-    Promise.allSettled([fetchProfile(), fetchJobs(), fetchApplications()])
-      .then(([profRes, jobsRes, appsRes]) => {
-        if (!active) return;
-        if (profRes.status === 'fulfilled') setProfile(profRes.value);
-        if (jobsRes.status === 'fulfilled') {
-          setSavedJobs(jobsRes.value);
-          if (jobsRes.value[0]) setActiveJob(jobsRes.value[0]);
-        }
-        if (appsRes.status === 'fulfilled') setPackets(appsRes.value);
-      })
-      .finally(() => {
-        if (active) setInitialLoading(false);
-      });
+    const loadWorkspace = () => {
+      Promise.allSettled([fetchProfile(), fetchJobs(), fetchApplications()])
+        .then(([profRes, jobsRes, appsRes]) => {
+          if (!active) return;
+          if (profRes.status === 'fulfilled') setProfile(profRes.value);
+          if (jobsRes.status === 'fulfilled') {
+            setSavedJobs(jobsRes.value);
+            setActiveJob((prev) => {
+              if (prev && jobsRes.value.some((j) => j.id === prev.id)) {
+                return jobsRes.value.find((j) => j.id === prev.id) ?? prev;
+              }
+              return jobsRes.value[0] ?? null;
+            });
+          }
+          if (appsRes.status === 'fulfilled') setPackets(appsRes.value);
+        })
+        .finally(() => {
+          if (active) setInitialLoading(false);
+        });
+    };
+
+    loadWorkspace();
+    window.addEventListener(AUTH_UPDATED_EVENT, loadWorkspace);
     return () => {
       active = false;
+      window.removeEventListener(AUTH_UPDATED_EVENT, loadWorkspace);
     };
   }, []);
+
+  const packetByJobId = useMemo(() => {
+    const map = new Map<string, ApplicationPacket>();
+    for (const pkt of packets) {
+      if (!map.has(pkt.jobId)) map.set(pkt.jobId, pkt);
+    }
+    return map;
+  }, [packets]);
 
   const liveAtsPreview = useMemo(() => {
     if (!activeJob?.rawText) return activeJob?.atsPreview;
@@ -453,6 +476,10 @@ export default function JobIntakePage() {
                 <div className="space-y-2">
                   {savedJobs.slice(0, 6).map((job) => {
                     const selected = activeJob?.id === job.id;
+                    const linkedPacket = packetByJobId.get(job.id);
+                    const linkedStatus: PacketStatus | null = linkedPacket
+                      ? normalizePacketStatus(linkedPacket.status)
+                      : null;
                     return (
                       <div
                         key={job.id}
@@ -467,9 +494,16 @@ export default function JobIntakePage() {
                           onClick={() => setActiveJob(job)}
                           className="min-w-0 flex-1 text-left"
                         >
-                          <p className="truncate font-semibold text-[var(--text-primary)]">
-                            {job.title}
-                          </p>
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="truncate font-semibold text-[var(--text-primary)]">
+                              {job.title}
+                            </p>
+                            {linkedStatus && (
+                              <span className="shrink-0 rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--accent-primary)]">
+                                {PACKET_STATUS_LABELS[linkedStatus]}
+                              </span>
+                            )}
+                          </div>
                           <p className="truncate text-[var(--text-muted)]">
                             {job.company} · {formatPlatformLabel(job.platform)} ·{' '}
                             <span className="tabular-nums">

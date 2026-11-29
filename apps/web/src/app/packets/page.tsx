@@ -1,13 +1,21 @@
 'use client';
 
 import {
+  buildGroundingProofAndDiff,
+  buildInterviewPrepKit,
   buildResumeFilename,
   extractCandidateNameFromMarkdown,
   markdownToPlainText,
+  normalizePacketStatus,
+  PACKET_STATUS_LABELS,
+  PACKET_STATUS_ORDER,
   sanitizeResumeMarkdown,
   type ApplicationPacket,
+  type AuthSessionState,
   type CandidateProfile,
   type GmailConnectionStatus,
+  type GroundingSourceType,
+  type PacketStatus,
   type ParsedJobPost,
 } from '@jobcraft/shared';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -16,18 +24,25 @@ import {
   ArrowRight,
   Briefcase,
   Building2,
+  Calendar,
   Check,
+  CheckCircle2,
   Copy,
   Download,
   Edit3,
   ExternalLink,
   FileArchive,
+  FileCheck2,
   FilePlus2,
+  FileText,
   FolderGit2,
+  GitCompare,
+  Github,
   Loader2,
   LogOut,
   Mail,
   MapPin,
+  MessageSquareText,
   Paperclip,
   RotateCcw,
   Save,
@@ -40,16 +55,17 @@ import {
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { EntitlementNotice } from '@/components/EntitlementNotice';
-import { Accordion } from '@/components/motion/Accordion';
 import { SegmentedTabs } from '@/components/motion/SegmentedTabs';
 import {
+  AUTH_UPDATED_EVENT,
   createGmailDraft,
   deleteApplication,
   disconnectGmail,
   downloadTextFile,
   fetchApplications,
-  fetchGmailAuthUrl,
+  fetchAuthSession,
   fetchGmailStatus,
+  fetchGoogleSignInUrl,
   fetchJobs,
   fetchProfile,
   generateApplication,
@@ -73,8 +89,10 @@ import {
   uint8ArrayToBase64,
 } from '@/lib/pdf';
 
-type KitTab = 'resume' | 'pitch' | 'email' | 'checklist';
+type KitTab = 'resume' | 'pitch' | 'email' | 'checklist' | 'interview';
+type GroundingTab = 'proof' | 'diff';
 type ResumeFormat = 'markdown' | 'text' | 'latex';
+type StatusFilter = 'all' | PacketStatus;
 
 function slugifyCompany(company: string): string {
   return (
@@ -83,6 +101,36 @@ function slugifyCompany(company: string): string {
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '') || 'application'
   );
+}
+
+function getStatusBadgeClass(status: PacketStatus): string {
+  switch (status) {
+    case 'gmail_drafted':
+      return 'border-[var(--accent-primary)]/30 bg-[var(--accent-soft)] text-[var(--accent-primary)]';
+    case 'applied':
+      return 'border-[var(--success)]/30 bg-[var(--success-bg)] text-[var(--success)]';
+    case 'follow_up_due':
+      return 'border-[var(--warning)]/35 bg-[var(--warning-bg)] text-[var(--warning)]';
+    default:
+      return 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]';
+  }
+}
+
+function formatGroundingSourceLabel(sourceType: GroundingSourceType): string {
+  switch (sourceType) {
+    case 'github_repo':
+      return 'GitHub';
+    case 'resume_project':
+      return 'Resume Project';
+    case 'resume_experience':
+      return 'Experience';
+    case 'resume_education':
+      return 'Education';
+    case 'resume_summary':
+      return 'Summary';
+    case 'verified_skills':
+      return 'Skills';
+  }
 }
 
 function buildFullPacketBundle(
@@ -94,16 +142,21 @@ function buildFullPacketBundle(
     emailRecipient: string;
     emailSubject: string;
     emailBody: string;
+    status: PacketStatus;
+    followUpDate: string;
+    followUpNotes: string;
   }
 ): string {
   const lines: string[] = [
     `# Application Packet: ${packet.jobTitle} — ${packet.company}`,
     '',
+    `- **Status:** ${PACKET_STATUS_LABELS[drafts.status]}`,
     `- **Location:** ${packet.location}`,
     `- **Work Mode:** ${formatWorkModeLabel(packet.workMode)}`,
     `- **Updated:** ${packet.updatedAt}`,
     `- **Role Fit Score:** ${packet.ats.fitScore}%`,
     `- **ATS Readiness:** ${packet.ats.atsReadinessScore}%`,
+    drafts.followUpDate ? `- **Follow-Up Date:** ${drafts.followUpDate}` : '',
     packet.sourceUrl ? `- **Source URL:** ${packet.sourceUrl}` : '',
     '',
     '## ATS Match Breakdown',
@@ -120,6 +173,17 @@ function buildFullPacketBundle(
       packet.ats.missingNiceToHaveSkills.join(', ') || 'None'
     }`,
     '',
+  ];
+
+  if (packet.groundingProof && packet.groundingProof.length > 0) {
+    lines.push('## Grounding Proof', '');
+    for (const item of packet.groundingProof) {
+      lines.push(`- **${item.section}:** ${item.claimSummary}`);
+    }
+    lines.push('');
+  }
+
+  lines.push(
     '---',
     '',
     '## Tailored ATS Resume (Markdown)',
@@ -142,14 +206,29 @@ function buildFullPacketBundle(
     `**Subject:** ${drafts.emailSubject.trim()}`,
     '',
     drafts.emailBody.trim(),
-    '',
-  ];
+    ''
+  );
 
   if (packet.promptChecklist.length > 0) {
     lines.push('---', '', '## Prompt Checklist', '');
     for (const item of packet.promptChecklist) {
       lines.push(`### ${item.prompt}`, '', item.answer, '');
     }
+  }
+
+  if (packet.interviewPrep) {
+    lines.push('---', '', '## Interview Prep', '');
+    for (const tp of packet.interviewPrep.talkingPoints) {
+      lines.push(`- **${tp.topic}** (${tp.evidenceSource}): ${tp.point}`);
+    }
+    lines.push('');
+    for (const q of packet.interviewPrep.likelyQuestions) {
+      lines.push(`### ${q.question}`, '', q.suggestedApproach, '');
+    }
+  }
+
+  if (drafts.followUpNotes.trim()) {
+    lines.push('---', '', '## Interview & Follow-Up Notes', '', drafts.followUpNotes.trim(), '');
   }
 
   return (
@@ -162,12 +241,15 @@ export default function ApplicationPacketsPage() {
   const [packets, setPackets] = useState<ApplicationPacket[]>([]);
   const [jobs, setJobs] = useState<ParsedJobPost[]>([]);
   const [profile, setProfile] = useState<CandidateProfile | null>(null);
+  const [authSession, setAuthSession] = useState<AuthSessionState | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [updatingStatus, setUpdatingStatus] = useState(false);
   const [generatingJobId, setGeneratingJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [entitlementError, setEntitlementError] = useState<EntitlementError | null>(
@@ -176,6 +258,7 @@ export default function ApplicationPacketsPage() {
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
   const [kitTab, setKitTab] = useState<KitTab>('resume');
+  const [groundingTab, setGroundingTab] = useState<GroundingTab>('proof');
   const [resumeFormat, setResumeFormat] = useState<ResumeFormat>('markdown');
   const [editingMarkdown, setEditingMarkdown] = useState(false);
 
@@ -185,6 +268,8 @@ export default function ApplicationPacketsPage() {
   const [draftEmailRecipient, setDraftEmailRecipient] = useState('');
   const [draftEmailSubject, setDraftEmailSubject] = useState('');
   const [draftEmailBody, setDraftEmailBody] = useState('');
+  const [draftFollowUpNotes, setDraftFollowUpNotes] = useState('');
+  const [draftFollowUpDate, setDraftFollowUpDate] = useState('');
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
@@ -209,7 +294,8 @@ export default function ApplicationPacketsPage() {
       savedTab === 'resume' ||
       savedTab === 'pitch' ||
       savedTab === 'email' ||
-      savedTab === 'checklist'
+      savedTab === 'checklist' ||
+      savedTab === 'interview'
     ) {
       setKitTab(savedTab);
     }
@@ -221,41 +307,66 @@ export default function ApplicationPacketsPage() {
       if (gmailState === 'connected') {
         setKitTab('email');
         setGmailNotice(
-          'Gmail connected via OAuth (drafts only). You can now download your PDF resume and create a Gmail draft with it attached in one click.'
+          'Google account connected with Gmail draft access (gmail.compose). You can now download your PDF resume and create a Gmail draft with it attached in one click.'
         );
-        window.history.replaceState({}, '', window.location.pathname);
+        params.delete('gmail');
+        params.delete('reason');
+        const nextQuery = params.toString();
+        window.history.replaceState(
+          {},
+          '',
+          `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}`
+        );
       } else if (gmailState === 'error') {
         setKitTab('email');
         setError(
           reason || 'Google Gmail authorization could not be completed. Please try again.'
         );
-        window.history.replaceState({}, '', window.location.pathname);
+        params.delete('gmail');
+        params.delete('reason');
+        const nextQuery = params.toString();
+        window.history.replaceState(
+          {},
+          '',
+          `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}`
+        );
       }
     }
 
-    Promise.allSettled([
-      fetchApplications(),
-      fetchJobs(),
-      fetchProfile(),
-      fetchGmailStatus(),
-    ])
-      .then(([appsRes, jobsRes, profileRes, gmailRes]) => {
-        if (!active) return;
-        if (appsRes.status === 'fulfilled') {
-          setPackets(appsRes.value);
-          const pendingId = readActivePacketId();
-          const match = appsRes.value.find((p) => p.id === pendingId);
-          setSelectedId(match?.id ?? appsRes.value[0]?.id ?? null);
-        }
-        if (jobsRes.status === 'fulfilled') setJobs(jobsRes.value);
-        if (profileRes.status === 'fulfilled') setProfile(profileRes.value);
-        if (gmailRes.status === 'fulfilled') setGmailStatus(gmailRes.value);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    const loadAll = () => {
+      Promise.allSettled([
+        fetchApplications(),
+        fetchJobs(),
+        fetchProfile(),
+        fetchGmailStatus(),
+        fetchAuthSession(),
+      ])
+        .then(([appsRes, jobsRes, profileRes, gmailRes, authRes]) => {
+          if (!active) return;
+          if (appsRes.status === 'fulfilled') {
+            setPackets(appsRes.value);
+            const pendingId = readActivePacketId();
+            setSelectedId((prev) => {
+              if (prev && appsRes.value.some((p) => p.id === prev)) return prev;
+              const match = appsRes.value.find((p) => p.id === pendingId);
+              return match?.id ?? appsRes.value[0]?.id ?? null;
+            });
+          }
+          if (jobsRes.status === 'fulfilled') setJobs(jobsRes.value);
+          if (profileRes.status === 'fulfilled') setProfile(profileRes.value);
+          if (gmailRes.status === 'fulfilled') setGmailStatus(gmailRes.value);
+          if (authRes.status === 'fulfilled') setAuthSession(authRes.value);
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    };
+
+    loadAll();
+    window.addEventListener(AUTH_UPDATED_EVENT, loadAll);
     return () => {
       active = false;
+      window.removeEventListener(AUTH_UPDATED_EVENT, loadAll);
     };
   }, []);
 
@@ -272,26 +383,113 @@ export default function ApplicationPacketsPage() {
     setDraftEmailRecipient(activePacket.applicationEmail || '');
     setDraftEmailSubject(activePacket.emailSubject);
     setDraftEmailBody(activePacket.emailBody);
+    setDraftFollowUpNotes(activePacket.followUpNotes || '');
+    setDraftFollowUpDate(activePacket.followUpDate || '');
     setEditingMarkdown(false);
     setGmailDraftResult(null);
     setConfirmDeleteId(null);
   }, [activePacket]);
 
+  const statusCounts = useMemo(() => {
+    const counts: Record<StatusFilter, number> = {
+      all: packets.length,
+      draft_ready: 0,
+      gmail_drafted: 0,
+      applied: 0,
+      follow_up_due: 0,
+    };
+    for (const pkt of packets) {
+      counts[normalizePacketStatus(pkt.status)] += 1;
+    }
+    return counts;
+  }, [packets]);
+
   const filteredPackets = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return packets;
-    return packets.filter(
-      (pkt) =>
+    return packets.filter((pkt) => {
+      if (statusFilter !== 'all' && normalizePacketStatus(pkt.status) !== statusFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         pkt.jobTitle.toLowerCase().includes(q) ||
         pkt.company.toLowerCase().includes(q) ||
         pkt.location.toLowerCase().includes(q)
-    );
-  }, [packets, searchQuery]);
+      );
+    });
+  }, [packets, searchQuery, statusFilter]);
 
   const jobsWithoutPacket = useMemo(() => {
     const packetJobIds = new Set(packets.map((p) => p.jobId));
     return jobs.filter((job) => Boolean(job.rawText) && !packetJobIds.has(job.id));
   }, [jobs, packets]);
+
+  const activeStatus: PacketStatus = normalizePacketStatus(activePacket?.status);
+
+  const { effectiveGroundingProof, effectiveDiffSummary } = useMemo(() => {
+    if (!activePacket) {
+      return { effectiveGroundingProof: [], effectiveDiffSummary: null };
+    }
+    if (
+      activePacket.groundingProof &&
+      activePacket.groundingProof.length > 0 &&
+      activePacket.diffSummary
+    ) {
+      return {
+        effectiveGroundingProof: activePacket.groundingProof,
+        effectiveDiffSummary: activePacket.diffSummary,
+      };
+    }
+
+    const fallbackProfile: CandidateProfile = profile ?? {
+      id: 'cached-candidate',
+      fullName: extractCandidateNameFromMarkdown(draftMarkdown) || 'Candidate',
+      links: [],
+      summary: activePacket.tailoredSummary,
+      skills: activePacket.ats.matchedSkills,
+      experiences: [],
+      projects: [],
+      education: [],
+      updatedAt: activePacket.updatedAt,
+    };
+
+    const computed = buildGroundingProofAndDiff({
+      profile: fallbackProfile,
+      job: {
+        title: activePacket.jobTitle,
+        company: activePacket.company,
+        requiredSkills: activePacket.ats.matchedSkills,
+        niceToHaveSkills: activePacket.ats.missingNiceToHaveSkills,
+      },
+      ats: activePacket.ats,
+      rankedProjects: fallbackProfile.projects,
+      rankedSkills: fallbackProfile.skills,
+      tailoredSummary: activePacket.tailoredSummary,
+    });
+
+    return {
+      effectiveGroundingProof:
+        activePacket.groundingProof && activePacket.groundingProof.length > 0
+          ? activePacket.groundingProof
+          : computed.groundingProof,
+      effectiveDiffSummary: activePacket.diffSummary ?? computed.diffSummary,
+    };
+  }, [activePacket, profile, draftMarkdown]);
+
+  const activeInterviewPrep = useMemo(() => {
+    if (!activePacket) return null;
+    if (activePacket.interviewPrep) return activePacket.interviewPrep;
+    const matchedJob = jobs.find((j) => j.id === activePacket.jobId);
+    return buildInterviewPrepKit({
+      profile,
+      jobTitle: activePacket.jobTitle,
+      company: activePacket.company,
+      workMode: activePacket.workMode,
+      ats: activePacket.ats,
+      rankedProjects: profile?.projects ?? [],
+      responsibilities: matchedJob?.responsibilities ?? [],
+    });
+  }, [activePacket, jobs, profile]);
 
   const hasUnsavedChanges = Boolean(
     activePacket &&
@@ -300,7 +498,9 @@ export default function ApplicationPacketsPage() {
         draftShortPitch !== activePacket.shortPitch ||
         draftEmailRecipient.trim() !== (activePacket.applicationEmail || '') ||
         draftEmailSubject !== activePacket.emailSubject ||
-        draftEmailBody !== activePacket.emailBody)
+        draftEmailBody !== activePacket.emailBody ||
+        draftFollowUpNotes !== (activePacket.followUpNotes || '') ||
+        draftFollowUpDate !== (activePacket.followUpDate || ''))
   );
 
   function handleDiscardEdits() {
@@ -311,6 +511,8 @@ export default function ApplicationPacketsPage() {
     setDraftEmailRecipient(activePacket.applicationEmail || '');
     setDraftEmailSubject(activePacket.emailSubject);
     setDraftEmailBody(activePacket.emailBody);
+    setDraftFollowUpNotes(activePacket.followUpNotes || '');
+    setDraftFollowUpDate(activePacket.followUpDate || '');
     setEditingMarkdown(false);
     setSaveNotice(null);
   }
@@ -329,12 +531,14 @@ export default function ApplicationPacketsPage() {
         shortPitch: draftShortPitch,
         emailSubject: draftEmailSubject,
         emailBody: draftEmailBody,
+        followUpNotes: draftFollowUpNotes,
+        followUpDate: draftFollowUpDate,
       });
       setPackets((prev) =>
         prev.map((item) => (item.id === updated.id ? updated : item))
       );
       setEditingMarkdown(false);
-      setSaveNotice('Saved packet edits.');
+      setSaveNotice('Saved packet edits and follow-up notes.');
       setTimeout(() => setSaveNotice(null), 2400);
     } catch (err) {
       if (isEntitlementError(err)) {
@@ -344,6 +548,29 @@ export default function ApplicationPacketsPage() {
       }
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleStatusChange(nextStatus: PacketStatus) {
+    if (!activePacket || nextStatus === activeStatus) return;
+    setUpdatingStatus(true);
+    setError(null);
+    setSaveNotice(null);
+    try {
+      const updated = await updateApplication(activePacket.id, {
+        status: nextStatus,
+      });
+      setPackets((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item))
+      );
+      setSaveNotice(`Marked packet as ${PACKET_STATUS_LABELS[nextStatus]}.`);
+      setTimeout(() => setSaveNotice(null), 2200);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to update packet status.'
+      );
+    } finally {
+      setUpdatingStatus(false);
     }
   }
 
@@ -430,7 +657,7 @@ export default function ApplicationPacketsPage() {
     }
   }
 
-  async function handleConnectGmail() {
+  async function handleConnectGoogleForGmail() {
     if (activePacket) {
       saveActivePacketId(activePacket.id);
     }
@@ -439,13 +666,13 @@ export default function ApplicationPacketsPage() {
     setError(null);
     setGmailNotice(null);
     try {
-      const { url } = await fetchGmailAuthUrl('/packets');
+      const { url } = await fetchGoogleSignInUrl('/packets', true);
       window.location.assign(url);
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
-          : 'Unable to start Google Gmail connection.'
+          : 'Unable to start Google sign-in.'
       );
       setConnectingGmail(false);
     }
@@ -458,13 +685,17 @@ export default function ApplicationPacketsPage() {
     try {
       await disconnectGmail();
       setGmailDraftResult(null);
-      const next = await fetchGmailStatus().catch(() => null);
-      if (next) setGmailStatus(next);
+      const [nextGmail, nextAuth] = await Promise.all([
+        fetchGmailStatus().catch(() => null),
+        fetchAuthSession().catch(() => null),
+      ]);
+      if (nextGmail) setGmailStatus(nextGmail);
       else
         setGmailStatus((prev) =>
           prev ? { ...prev, connected: false } : prev
         );
-      setGmailNotice('Disconnected Gmail account from this workspace.');
+      if (nextAuth) setAuthSession(nextAuth);
+      setGmailNotice('Disconnected Gmail draft access from this workspace.');
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Unable to disconnect Gmail.'
@@ -472,6 +703,23 @@ export default function ApplicationPacketsPage() {
     } finally {
       setDisconnectingGmail(false);
     }
+  }
+
+  async function tryCopySilent(value: string): Promise<boolean> {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await Promise.race([
+          navigator.clipboard.writeText(value),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Clipboard timeout')), 300)
+          ),
+        ]);
+        return true;
+      }
+    } catch {
+      // ignore blocked clipboard in fallback flow
+    }
+    return false;
   }
 
   async function handleOneClickPrepareGmailDraft(options?: {
@@ -504,11 +752,19 @@ export default function ApplicationPacketsPage() {
           author: candidateName,
           subject: `Tailored ATS Resume for ${activePacket.jobTitle} at ${activePacket.company}`,
         });
+        const formattedEmail = `${
+          draftEmailRecipient.trim() ? `To: ${draftEmailRecipient.trim()}\n` : ''
+        }Subject: ${draftEmailSubject}\n\n${draftEmailBody}`;
+        const copied = await tryCopySilent(formattedEmail);
         window.open(gmailComposeUrl, '_blank', 'noopener,noreferrer');
         setGmailNotice(
           gmailStatus?.oauthConfigured
-            ? `Downloaded "${resumePdfFilename}" and opened Gmail compose. Attach the downloaded PDF in Gmail, or click Connect Gmail above to attach PDFs automatically.`
-            : `Downloaded "${resumePdfFilename}" and opened Gmail compose. Attach the downloaded PDF before sending.`
+            ? `Downloaded "${resumePdfFilename}"${
+                copied ? ', copied email draft,' : ''
+              } and opened Gmail compose. Attach the downloaded PDF in Gmail, or Sign in with Google above to attach PDFs automatically.`
+            : `Downloaded "${resumePdfFilename}"${
+                copied ? ', copied email draft,' : ''
+              } and opened Gmail compose. Attach the downloaded PDF before sending.`
         );
       } catch (err) {
         setError(
@@ -560,6 +816,22 @@ export default function ApplicationPacketsPage() {
         ...res,
         filename: resumePdfFilename,
       });
+
+      const nextStatus: PacketStatus =
+        activeStatus === 'draft_ready' ? 'gmail_drafted' : activeStatus;
+
+      try {
+        const updated = await updateApplication(activePacket.id, {
+          status: nextStatus,
+          lastGmailDraftUrl: res.gmailDraftUrl,
+          lastGmailDraftedAt: new Date().toISOString(),
+        });
+        setPackets((prev) =>
+          prev.map((item) => (item.id === updated.id ? updated : item))
+        );
+      } catch {
+        // draft succeeded even if status patch couldn't sync
+      }
 
       if (popup && !popup.closed) {
         popup.opener = null;
@@ -651,6 +923,10 @@ export default function ApplicationPacketsPage() {
   const safeSourceHref = safeHttpHref(
     activePacket?.sourceUrl || activePacket?.applicationLink
   );
+  const safeLastDraftHref = safeHttpHref(activePacket?.lastGmailDraftUrl);
+
+  const connectedEmail =
+    gmailStatus?.accountEmail || authSession?.user?.email;
 
   return (
     <div className="space-y-6">
@@ -663,7 +939,7 @@ export default function ApplicationPacketsPage() {
             ATS Alignment &amp; Application Packets
           </h1>
           <p className="text-sm text-[var(--text-secondary)]">
-            Audit keyword alignment, refine your single-column ATS resume, and copy or export your tailored cover letter, outreach pitch, email draft, and prompt responses.
+            Verify grounding proof, export single-column ATS resumes, prepare Gmail drafts with your PDF attached, track application status, and review tailored interview talking points.
           </p>
         </div>
 
@@ -780,7 +1056,7 @@ export default function ApplicationPacketsPage() {
                 <p className="tabular-nums text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                   Saved Packets ({packets.length})
                 </p>
-                {searchQuery && (
+                {(searchQuery || statusFilter !== 'all') && (
                   <span className="tabular-nums font-mono text-[11px] text-[var(--text-muted)]">
                     {filteredPackets.length} shown
                   </span>
@@ -788,38 +1064,101 @@ export default function ApplicationPacketsPage() {
               </div>
 
               {packets.length > 1 && (
-                <div className="relative">
-                  <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-                  <input
-                    type="search"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Filter by role, company, location..."
-                    aria-label="Filter saved packets"
-                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-1.5 pr-8 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchQuery('')}
-                      aria-label="Clear packet filter"
-                      className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  )}
+                <div className="space-y-2.5">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                    <input
+                      type="search"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Filter by role, company, location..."
+                      aria-label="Filter saved packets"
+                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-1.5 pr-8 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        aria-label="Clear packet filter"
+                        className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div
+                    role="tablist"
+                    aria-label="Filter packets by status"
+                    className="no-scrollbar flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-1"
+                  >
+                    {(
+                      [
+                        { value: 'all', label: 'All' },
+                        ...PACKET_STATUS_ORDER.map((s) => ({
+                          value: s,
+                          label: PACKET_STATUS_LABELS[s],
+                        })),
+                      ] as Array<{ value: StatusFilter; label: string }>
+                    ).map((opt) => {
+                      const active = statusFilter === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setStatusFilter(opt.value)}
+                          className={`relative z-10 inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap ${
+                            active
+                              ? 'text-[var(--text-primary)]'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {active && (
+                            <motion.span
+                              layoutId="packet-status-filter"
+                              transition={{
+                                type: 'spring',
+                                stiffness: 400,
+                                damping: 31,
+                              }}
+                              className="absolute inset-0 -z-10 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xs"
+                            />
+                          )}
+                          <span>{opt.label}</span>
+                          <span className="tabular-nums font-mono text-[10px] text-[var(--text-muted)]">
+                            {statusCounts[opt.value]}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 
               {filteredPackets.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-4 text-center text-xs text-[var(--text-muted)]">
-                  No packets match &ldquo;{searchQuery}&rdquo;.
+                <div className="space-y-2 rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-4 text-center text-xs text-[var(--text-muted)]">
+                  <p>No packets match the current filter.</p>
+                  {(searchQuery || statusFilter !== 'all') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setStatusFilter('all');
+                      }}
+                      className="font-medium text-[var(--accent-primary)] hover:underline"
+                    >
+                      Reset filters
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-2">
                   {filteredPackets.map((pkt) => {
                     const selected = pkt.id === activePacket.id;
                     const confirming = confirmDeleteId === pkt.id;
+                    const pktStatus = normalizePacketStatus(pkt.status);
                     return (
                       <div
                         key={pkt.id}
@@ -838,15 +1177,26 @@ export default function ApplicationPacketsPage() {
                             }}
                             className="min-w-0 flex-1 text-left"
                           >
-                            <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
-                              {pkt.jobTitle}
-                            </p>
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                                {pkt.jobTitle}
+                              </p>
+                            </div>
                             <p className="truncate text-xs text-[var(--text-secondary)]">
                               {pkt.company}
                             </p>
-                            <p className="tabular-nums mt-1 font-mono text-[11px] text-[var(--text-muted)]">
-                              Fit {pkt.ats.fitScore}% · ATS {pkt.ats.atsReadinessScore}%
-                            </p>
+                            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                              <span
+                                className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium ${getStatusBadgeClass(
+                                  pktStatus
+                                )}`}
+                              >
+                                {PACKET_STATUS_LABELS[pktStatus]}
+                              </span>
+                              <span className="tabular-nums font-mono text-[11px] text-[var(--text-muted)]">
+                                Fit {pkt.ats.fitScore}% · ATS {pkt.ats.atsReadinessScore}%
+                              </span>
+                            </div>
                           </button>
 
                           {!confirming && (
@@ -966,6 +1316,17 @@ export default function ApplicationPacketsPage() {
                           <ExternalLink className="h-3 w-3" />
                         </a>
                       )}
+                      {safeLastDraftHref && (
+                        <a
+                          href={safeLastDraftHref}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 font-medium text-[var(--success)] hover:underline"
+                        >
+                          <span>Last Gmail Draft</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
                     </div>
                   </div>
 
@@ -1012,14 +1373,68 @@ export default function ApplicationPacketsPage() {
                             emailRecipient: draftEmailRecipient.trim(),
                             emailSubject: draftEmailSubject,
                             emailBody: draftEmailBody,
+                            status: activeStatus,
+                            followUpDate: draftFollowUpDate,
+                            followUpNotes: draftFollowUpNotes,
                           })
                         )
                       }
                       className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
                     >
                       <FileArchive className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-                      <span>Export Full Packet (.md)</span>
+                      <span>Export Packet (.md)</span>
                     </button>
+                  </div>
+                </div>
+
+                {/* Packet Status Switcher */}
+                <div className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex items-center gap-2">
+                    <FileCheck2 className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" />
+                    <span className="text-xs font-semibold text-[var(--text-primary)]">
+                      Application Status
+                    </span>
+                    {updatingStatus && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-primary)]" />
+                    )}
+                  </div>
+
+                  <div
+                    role="radiogroup"
+                    aria-label="Packet application status"
+                    className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-1 sm:inline-flex"
+                  >
+                    {PACKET_STATUS_ORDER.map((statusOption) => {
+                      const active = activeStatus === statusOption;
+                      return (
+                        <button
+                          key={statusOption}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          disabled={updatingStatus}
+                          onClick={() => void handleStatusChange(statusOption)}
+                          className={`relative z-10 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                            active
+                              ? 'text-[var(--text-primary)]'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {active && (
+                            <motion.span
+                              layoutId="packet-status-pill"
+                              transition={{
+                                type: 'spring',
+                                stiffness: 400,
+                                damping: 31,
+                              }}
+                              className="absolute inset-0 -z-10 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xs"
+                            />
+                          )}
+                          {PACKET_STATUS_LABELS[statusOption]}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -1086,29 +1501,214 @@ export default function ApplicationPacketsPage() {
                   />
                 </div>
 
-                <Accordion title="ATS Formatting & Grounding Audit">
-                  <div className="space-y-3">
-                    <ul className="list-disc space-y-1 pl-4 text-xs text-[var(--text-secondary)]">
-                      {[
-                        ...activePacket.ats.formattingNotes,
-                        ...activePacket.groundingNotes,
-                      ].map((note, idx) => (
-                        <li key={`audit-${idx}`}>{note}</li>
-                      ))}
-                    </ul>
-                    {activePacket.ats.missingNiceToHaveSkills.length > 0 && (
-                      <div className="border-t border-[var(--border-subtle)] pt-2">
-                        <p className="tabular-nums mb-1 text-xs font-medium text-[var(--text-muted)]">
-                          Optional Skill Gaps (
-                          {activePacket.ats.missingNiceToHaveSkills.length}):{' '}
-                          <span className="font-mono">
-                            {activePacket.ats.missingNiceToHaveSkills.join(', ')}
-                          </span>
+                {/* Grounding Proof & Tailoring Diff Summary */}
+                <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
+                  <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+                    <div className="flex min-w-0 flex-1 items-start gap-2">
+                      <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--success)]" />
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                          Grounding Proof &amp; Tailoring Diff
+                        </h3>
+                        <p className="text-xs text-[var(--text-muted)]">
+                          Every tailored section traces back to verified resume items or GitHub repositories.
                         </p>
                       </div>
-                    )}
+                    </div>
+
+                    <div className="shrink-0">
+                      <SegmentedTabs
+                        layoutId="packet-grounding-tabs"
+                        ariaLabel="Grounding proof and diff views"
+                        value={groundingTab}
+                        onChange={setGroundingTab}
+                        options={[
+                          {
+                            value: 'proof',
+                            label: 'Grounding Proof',
+                            count: effectiveGroundingProof.length,
+                          },
+                          {
+                            value: 'diff',
+                            label: 'Tailoring Diff',
+                          },
+                        ]}
+                      />
+                    </div>
                   </div>
-                </Accordion>
+
+                  <AnimatePresence mode="wait">
+                    <motion.div
+                      key={groundingTab}
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -4 }}
+                      transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                    >
+                      {groundingTab === 'proof' ? (
+                        <div className="space-y-2.5">
+                          {effectiveGroundingProof.map((item) => (
+                            <div
+                              key={item.section}
+                              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-mono text-xs font-semibold text-[var(--text-primary)]">
+                                  {item.section}
+                                </span>
+                                <span className="tabular-nums rounded bg-[var(--success-bg)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--success)]">
+                                  {item.verifiedCount} verified source
+                                  {item.verifiedCount === 1 ? '' : 's'}
+                                </span>
+                              </div>
+                              <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                                {item.claimSummary}
+                              </p>
+                              {item.sources.length > 0 && (
+                                <div className="mt-2 flex flex-wrap gap-1.5">
+                                  {item.sources.map((src, sIdx) => {
+                                    const safeHref = safeHttpHref(src.url);
+                                    const isGithub = src.sourceType === 'github_repo';
+                                    const pillContent = (
+                                      <>
+                                        {isGithub ? (
+                                          <Github className="h-3 w-3 shrink-0 text-[var(--accent-primary)]" />
+                                        ) : (
+                                          <FileText className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                                        )}
+                                        <span className="font-semibold text-[var(--text-primary)]">
+                                          {src.label}
+                                        </span>
+                                        <span className="text-[10px] text-[var(--text-muted)]">
+                                          ({formatGroundingSourceLabel(src.sourceType)})
+                                        </span>
+                                        {safeHref && (
+                                          <ExternalLink className="h-2.5 w-2.5 text-[var(--accent-primary)]" />
+                                        )}
+                                      </>
+                                    );
+
+                                    if (safeHref) {
+                                      return (
+                                        <a
+                                          key={`${item.section}-src-${sIdx}`}
+                                          href={safeHref}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          title={src.detail}
+                                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] hover:border-[var(--accent-primary)]"
+                                        >
+                                          {pillContent}
+                                        </a>
+                                      );
+                                    }
+
+                                    return (
+                                      <span
+                                        key={`${item.section}-src-${sIdx}`}
+                                        title={src.detail}
+                                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px]"
+                                      >
+                                        {pillContent}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        effectiveDiffSummary && (
+                          <div className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-xs">
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                              <div className="space-y-1">
+                                <p className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                                  <GitCompare className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                                  <span>Prioritized for Role</span>
+                                </p>
+                                <p className="text-[var(--text-secondary)]">
+                                  <strong className="text-[var(--text-primary)]">
+                                    Skills:
+                                  </strong>{' '}
+                                  {effectiveDiffSummary.prioritizedSkills.join(', ') ||
+                                    'None'}
+                                </p>
+                                <p className="text-[var(--text-secondary)]">
+                                  <strong className="text-[var(--text-primary)]">
+                                    Projects:
+                                  </strong>{' '}
+                                  {effectiveDiffSummary.prioritizedProjects.join(', ') ||
+                                    'None'}
+                                </p>
+                              </div>
+
+                              <div className="space-y-1">
+                                <p className="font-semibold text-[var(--text-primary)]">
+                                  Honesty &amp; Exclusion Guardrails
+                                </p>
+                                <p className="text-[var(--text-secondary)]">
+                                  <strong className="text-[var(--text-primary)]">
+                                    Excluded Missing:
+                                  </strong>{' '}
+                                  {effectiveDiffSummary.excludedMissingSkills.join(
+                                    ', '
+                                  ) || 'None'}
+                                </p>
+                                <p className="text-[var(--text-secondary)]">
+                                  <strong className="text-[var(--text-primary)]">
+                                    Adjacent Framed:
+                                  </strong>{' '}
+                                  {effectiveDiffSummary.adjacentSkillsFramed.join(
+                                    ', '
+                                  ) || 'None'}
+                                </p>
+                              </div>
+                            </div>
+
+                            {effectiveDiffSummary.tailoredSummaryExcerpt && (
+                              <div className="grid grid-cols-1 gap-2.5 border-t border-[var(--border-subtle)] pt-3 sm:grid-cols-2">
+                                {effectiveDiffSummary.baseSummaryExcerpt && (
+                                  <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5">
+                                    <p className="font-mono text-[10px] font-semibold uppercase text-[var(--text-muted)]">
+                                      Base Profile Summary
+                                    </p>
+                                    <p className="mt-1 leading-relaxed text-[var(--text-secondary)]">
+                                      {effectiveDiffSummary.baseSummaryExcerpt}
+                                    </p>
+                                  </div>
+                                )}
+                                <div className="rounded-md border border-[var(--accent-primary)]/25 bg-[var(--accent-soft)]/50 p-2.5">
+                                  <p className="font-mono text-[10px] font-semibold uppercase text-[var(--accent-primary)]">
+                                    Tailored Role Summary
+                                  </p>
+                                  <p className="mt-1 leading-relaxed text-[var(--text-primary)]">
+                                    {effectiveDiffSummary.tailoredSummaryExcerpt}
+                                  </p>
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="border-t border-[var(--border-subtle)] pt-2.5">
+                              <p className="mb-1 font-semibold text-[var(--text-primary)]">
+                                ATS Formatting &amp; Cleanup Notes
+                              </p>
+                              <ul className="list-disc space-y-1 pl-4 text-[var(--text-secondary)]">
+                                {[
+                                  ...effectiveDiffSummary.formattingFixesApplied,
+                                  ...activePacket.ats.formattingNotes,
+                                  ...activePacket.groundingNotes,
+                                ].map((note, idx) => (
+                                  <li key={`diff-note-${idx}`}>{note}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          </div>
+                        )
+                      )}
+                    </motion.div>
+                  </AnimatePresence>
+                </div>
               </div>
 
               <SegmentedTabs
@@ -1124,6 +1724,11 @@ export default function ApplicationPacketsPage() {
                     value: 'checklist',
                     label: 'Prompt Checklist',
                     count: activePacket.promptChecklist.length,
+                  },
+                  {
+                    value: 'interview',
+                    label: 'Interview Prep',
+                    count: activeInterviewPrep?.likelyQuestions.length,
                   },
                 ]}
               />
@@ -1357,10 +1962,12 @@ export default function ApplicationPacketsPage() {
                             />
                             <span className="text-xs font-semibold text-[var(--text-primary)]">
                               {gmailStatus?.connected
-                                ? 'Gmail Connected (Drafts Only)'
+                                ? connectedEmail
+                                  ? `Gmail Ready (${connectedEmail})`
+                                  : 'Gmail Connected (Drafts Only)'
                                 : gmailStatus?.oauthConfigured
-                                  ? 'Connect Gmail for 1-Click PDF Draft Attachment'
-                                  : 'Gmail OAuth Not Configured'}
+                                  ? 'Sign in with Google for 1-Click PDF Draft Attachment'
+                                  : 'Demo Fallback Active (PDF Download + Gmail Compose)'}
                             </span>
                             {gmailStatus?.connected && (
                               <span className="rounded bg-[var(--success-bg)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--success)]">
@@ -1370,10 +1977,10 @@ export default function ApplicationPacketsPage() {
                           </div>
                           <p className="text-xs text-[var(--text-secondary)]">
                             {gmailStatus?.connected
-                              ? 'Creates a Gmail draft with your PDF resume attached and opens it for review — never auto-sends.'
+                              ? 'Creates a multipart/mixed Gmail draft with your PDF resume attached and opens it for review — never auto-sends.'
                               : gmailStatus?.oauthConfigured
-                                ? 'Authorize Gmail once so 1-click draft creation automatically attaches your tailored PDF resume.'
-                                : 'Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI to attach PDFs into Gmail drafts automatically.'}
+                                ? 'Sign in once with Google so 1-click draft creation automatically attaches your tailored PDF resume without double login.'
+                                : 'Google OAuth env vars are not set yet. Clicking below downloads your PDF resume, copies the draft, and opens Gmail compose cleanly.'}
                           </p>
                         </div>
 
@@ -1390,13 +1997,13 @@ export default function ApplicationPacketsPage() {
                               ) : (
                                 <LogOut className="h-3.5 w-3.5" />
                               )}
-                              <span>Disconnect</span>
+                              <span>Disconnect Gmail</span>
                             </button>
                           ) : gmailStatus?.oauthConfigured ? (
                             <button
                               type="button"
                               disabled={connectingGmail}
-                              onClick={() => void handleConnectGmail()}
+                              onClick={() => void handleConnectGoogleForGmail()}
                               className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
                             >
                               {connectingGmail ? (
@@ -1405,7 +2012,7 @@ export default function ApplicationPacketsPage() {
                                 <ShieldCheck className="h-3.5 w-3.5" />
                               )}
                               <span>
-                                {connectingGmail ? 'Redirecting...' : 'Connect Gmail'}
+                                {connectingGmail ? 'Redirecting...' : 'Sign in with Google'}
                               </span>
                             </button>
                           ) : null}
@@ -1641,6 +2248,217 @@ export default function ApplicationPacketsPage() {
                           </div>
                         ))
                       )}
+                    </div>
+                  )}
+
+                  {kitTab === 'interview' && activeInterviewPrep && (
+                    <div className="space-y-6">
+                      {/* Role Talking Points */}
+                      <section className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <CheckCircle2 className="h-4 w-4 text-[var(--accent-primary)]" />
+                            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                              Role Talking Points
+                            </h3>
+                          </div>
+                          <span className="tabular-nums font-mono text-[11px] text-[var(--text-muted)]">
+                            {activeInterviewPrep.talkingPoints.length} grounded points
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                          {activeInterviewPrep.talkingPoints.map((tp, idx) => (
+                            <div
+                              key={`tp-${idx}`}
+                              className="flex flex-col justify-between space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5"
+                            >
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs font-semibold text-[var(--text-primary)]">
+                                    {tp.topic}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void copyValue(`tp-${idx}`, `${tp.topic}: ${tp.point}`)
+                                    }
+                                    aria-label={`Copy talking point ${tp.topic}`}
+                                    className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                                  >
+                                    {copiedKey === `tp-${idx}` ? (
+                                      <Check className="h-3.5 w-3.5 text-[var(--success)]" />
+                                    ) : (
+                                      <Copy className="h-3.5 w-3.5" />
+                                    )}
+                                  </button>
+                                </div>
+                                <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                                  {tp.point}
+                                </p>
+                              </div>
+                              <p className="font-mono text-[10px] text-[var(--accent-primary)]">
+                                Evidence: {tp.evidenceSource}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+
+                      {/* Likely Interview Questions */}
+                      <section className="space-y-3 border-t border-[var(--border-subtle)] pt-5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <MessageSquareText className="h-4 w-4 text-[var(--accent-primary)]" />
+                            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                              Likely Interview Questions
+                            </h3>
+                          </div>
+                          <span className="tabular-nums font-mono text-[11px] text-[var(--text-muted)]">
+                            {activeInterviewPrep.likelyQuestions.length} role-specific
+                          </span>
+                        </div>
+
+                        <div className="space-y-2.5">
+                          {activeInterviewPrep.likelyQuestions.map((q, idx) => (
+                            <div
+                              key={`iq-${idx}`}
+                              className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4"
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div className="space-y-1">
+                                  <span className="inline-block rounded bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-[var(--accent-primary)]">
+                                    {q.focusArea}
+                                  </span>
+                                  <p className="text-sm font-semibold text-[var(--text-primary)]">
+                                    {q.question}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void copyValue(
+                                      `iq-${idx}`,
+                                      `${q.question}\nApproach: ${q.suggestedApproach}`
+                                    )
+                                  }
+                                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium hover:border-[var(--accent-primary)]"
+                                >
+                                  {copiedKey === `iq-${idx}` ? (
+                                    <Check className="h-3 w-3 text-[var(--success)]" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" />
+                                  )}
+                                  <span>{copiedKey === `iq-${idx}` ? 'Copied' : 'Copy'}</span>
+                                </button>
+                              </div>
+                              <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                                <strong className="text-[var(--text-primary)]">
+                                  Suggested Approach:
+                                </strong>{' '}
+                                {q.suggestedApproach}
+                              </p>
+                              {q.supportingEvidence && (
+                                <p className="font-mono text-[11px] text-[var(--text-muted)]">
+                                  Supporting proof: {q.supportingEvidence}
+                                </p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+
+                      {/* Interview & Follow-Up Notes */}
+                      <section className="space-y-3 border-t border-[var(--border-subtle)] pt-5">
+                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                          <div>
+                            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                              Interview &amp; Follow-Up Notes
+                            </h3>
+                            <p className="text-xs text-[var(--text-muted)]">
+                              Track recruiter contacts, interview dates, and follow-up reminders with this packet.
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={updatingStatus || activeStatus === 'applied'}
+                              onClick={() => void handleStatusChange('applied')}
+                              className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--success)] disabled:opacity-50"
+                            >
+                              Mark Applied
+                            </button>
+                            <button
+                              type="button"
+                              disabled={updatingStatus || activeStatus === 'follow_up_due'}
+                              onClick={() => void handleStatusChange('follow_up_due')}
+                              className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--warning)] disabled:opacity-50"
+                            >
+                              Mark Follow-Up Due
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                          <div className="space-y-1.5">
+                            <label
+                              htmlFor="follow-up-date"
+                              className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]"
+                            >
+                              <Calendar className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                              <span>Follow-Up Target Date</span>
+                            </label>
+                            <input
+                              id="follow-up-date"
+                              type="date"
+                              value={draftFollowUpDate}
+                              onChange={(e) => setDraftFollowUpDate(e.target.value)}
+                              className="tabular-nums w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-xs text-[var(--text-primary)]"
+                            />
+                          </div>
+
+                          <div className="space-y-1.5 sm:col-span-2">
+                            <label
+                              htmlFor="follow-up-notes"
+                              className="block text-xs font-semibold text-[var(--text-primary)]"
+                            >
+                              Application &amp; Interview Log
+                            </label>
+                            <textarea
+                              id="follow-up-notes"
+                              rows={4}
+                              value={draftFollowUpNotes}
+                              onChange={(e) => setDraftFollowUpNotes(e.target.value)}
+                              placeholder="Log recruiter contact, submission confirmation, questions to ask, or follow-up timing..."
+                              className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-sm leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                            />
+                          </div>
+                        </div>
+
+                        {activeInterviewPrep.followUpAngles.length > 0 && (
+                          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
+                            <p className="mb-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                              Suggested Follow-Up Questions to Ask
+                            </p>
+                            <ul className="list-disc space-y-1 pl-4 text-xs text-[var(--text-secondary)]">
+                              {activeInterviewPrep.followUpAngles.map((angle, idx) => (
+                                <li key={`fa-${idx}`}>{angle}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => void handleSaveEdits()}
+                          className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
+                        >
+                          <Save className="h-3.5 w-3.5" />
+                          <span>{saving ? 'Saving...' : 'Save Notes & Follow-Up'}</span>
+                        </button>
+                      </section>
                     </div>
                   )}
                 </motion.div>

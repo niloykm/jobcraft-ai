@@ -16,7 +16,7 @@ import {
   type UrlFetchStatus,
   type WorkMode,
 } from '@jobcraft/shared';
-import { StorageService } from '../storage/storage.service';
+import { DEFAULT_WORKSPACE_KEY, StorageService } from '../storage/storage.service';
 
 async function withTimeout<T>(
   promise: Promise<T>,
@@ -69,19 +69,25 @@ interface ExtractedFields {
 export class JobsService {
   constructor(private readonly storage: StorageService) {}
 
-  getJobs(): ParsedJobPost[] {
-    return this.storage.getJobs();
+  getJobs(workspaceKey = DEFAULT_WORKSPACE_KEY): ParsedJobPost[] {
+    return this.storage.getJobs(workspaceKey);
   }
 
-  deleteJob(id: string): { deleted: boolean; id: string } {
-    const removed = this.storage.deleteJob(id);
+  deleteJob(
+    id: string,
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): { deleted: boolean; id: string } {
+    const removed = this.storage.deleteJob(id, workspaceKey);
     if (!removed) {
       throw new NotFoundException(`Job intake "${id}" was not found.`);
     }
     return { deleted: true, id };
   }
 
-  async intake(dto: JobIntakeRequest): Promise<ParsedJobPost> {
+  async intake(
+    dto: JobIntakeRequest,
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): Promise<ParsedJobPost> {
     const rawUrl = dto.sourceUrl?.trim();
     const sourceUrl = rawUrl ? normalizeExternalUrl(rawUrl) : undefined;
     const pastedText = dto.pastedText?.trim() || '';
@@ -181,7 +187,7 @@ export class JobsService {
       }
     }
 
-    const profile = this.storage.getProfile();
+    const profile = this.storage.getProfile(workspaceKey);
     const atsPreview = profile
       ? analyzeAtsAlignment(
           profile.skills,
@@ -215,7 +221,7 @@ export class JobsService {
     };
 
     if (combinedText.length >= 20) {
-      this.storage.saveJob(parsed);
+      this.storage.saveJob(parsed, workspaceKey);
     }
 
     return parsed;

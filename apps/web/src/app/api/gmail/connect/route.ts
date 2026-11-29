@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { applyCookieMutations } from '@/lib/server/auth';
 import {
   buildFrontendRedirectUrl,
   createGmailAuthUrl,
@@ -14,8 +15,10 @@ export async function GET(req: Request) {
   const returnTo = searchParams.get('returnTo') ?? undefined;
 
   try {
-    const { url } = createGmailAuthUrl(returnTo, origin);
-    return NextResponse.redirect(url);
+    const result = createGmailAuthUrl(returnTo, origin);
+    const res = NextResponse.redirect(result.url);
+    applyCookieMutations(res, origin, result.cookies);
+    return res;
   } catch (error) {
     const reason =
       error instanceof Error ? error.message : 'Google OAuth is not configured.';

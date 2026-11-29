@@ -14,6 +14,8 @@ export interface EntitlementUserContext {
   tenantId?: string;
   plan?: string;
   email?: string;
+  name?: string;
+  provider?: 'google' | 'demo' | 'header';
   roles?: string[];
   features?: string[];
 }
@@ -154,4 +156,65 @@ export function createDefaultEntitlementProvider(options?: {
       return { allowed: true, feature };
     },
   };
+}
+
+export interface PaywallHookContext {
+  feature: EntitlementFeature;
+  user: EntitlementUserContext | null;
+  currentPacketCount?: number;
+  jobId?: string;
+  mode?: EntitlementMode;
+  upgradeUrl?: string;
+}
+
+export type PaywallHook = (
+  context: PaywallHookContext
+) => Promise<EntitlementDecision> | EntitlementDecision;
+
+let activePaywallHook: PaywallHook | null = null;
+
+/**
+ * Registers a custom paywall/entitlement policy (e.g., Stripe, Paddle, seat quota,
+ * or plan tier validation) across both Next.js and NestJS API endpoints.
+ */
+export function registerPaywallHook(hook: PaywallHook): void {
+  activePaywallHook = hook;
+}
+
+/**
+ * Restores the default built-in paywall hook behavior (primarily for tests/resets).
+ */
+export function resetPaywallHook(): void {
+  activePaywallHook = null;
+}
+
+/**
+ * Centralized paywall/entitlement extension hook.
+ * If a buyer registers a custom hook via `registerPaywallHook()`, it runs here;
+ * otherwise, it delegates to `createDefaultEntitlementProvider`.
+ */
+export async function paywallHook(
+  context: PaywallHookContext
+): Promise<EntitlementDecision> {
+  if (activePaywallHook) {
+    return await activePaywallHook(context);
+  }
+  const provider = createDefaultEntitlementProvider({
+    mode: context.mode,
+    upgradeUrl: context.upgradeUrl,
+  });
+  return provider.checkFeature(context.feature, context.user);
+}
+
+/**
+ * Explicit gate checked before generating an application packet.
+ * Buying companies can customize quota, plan, or auth enforcement centrally via `paywallHook`.
+ */
+export async function canGeneratePacket(
+  context: Omit<PaywallHookContext, 'feature'>
+): Promise<EntitlementDecision> {
+  return paywallHook({
+    ...context,
+    feature: 'packet_generate',
+  });
 }

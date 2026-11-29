@@ -1,12 +1,17 @@
 import { HttpException, HttpStatus } from '@nestjs/common';
 import {
+  canGeneratePacket,
   createDefaultEntitlementProvider,
   normalizeHeaderReader,
+  paywallHook,
   resolveBrandConfig,
+  type EntitlementDecision,
   type EntitlementFeature,
   type EntitlementMode,
   type EntitlementProvider,
+  type EntitlementUserContext,
 } from '@jobcraft/shared';
+import { readSessionFromHeaders } from '../auth/auth.service';
 
 export function getApiEntitlementMode(): EntitlementMode {
   return process.env.ENTITLEMENT_MODE?.trim() === 'header_gate'
@@ -16,7 +21,7 @@ export function getApiEntitlementMode(): EntitlementMode {
 
 /**
  * Buyer extension point for the NestJS API: swap `createDefaultEntitlementProvider`
- * with a provider backed by your JWT/session + billing entitlement store.
+ * or call `registerPaywallHook()` backed by your JWT/session + billing entitlement store.
  */
 export function getApiEntitlementProvider(): EntitlementProvider {
   const brand = resolveBrandConfig(process.env);
@@ -27,13 +32,35 @@ export function getApiEntitlementProvider(): EntitlementProvider {
   });
 }
 
-export async function assertApiEntitlement(
-  headers: Record<string, string | string[] | undefined>,
-  feature: EntitlementFeature
-): Promise<void> {
+async function resolveApiEntitlementUser(
+  headers: Record<string, string | string[] | undefined>
+): Promise<EntitlementUserContext | null> {
   const provider = getApiEntitlementProvider();
-  const user = await provider.resolveUser(normalizeHeaderReader(headers));
-  const decision = await provider.checkFeature(feature, user);
+  const headerUser = await provider.resolveUser(normalizeHeaderReader(headers));
+  const session = readSessionFromHeaders(headers);
+
+  if (headerUser) {
+    return {
+      ...headerUser,
+      provider: 'header',
+      email: headerUser.email || session.user?.email,
+      name: session.user?.name,
+    };
+  }
+
+  if (session.user) {
+    return {
+      userId: session.user.id,
+      email: session.user.email,
+      name: session.user.name,
+      provider: 'google',
+    };
+  }
+
+  return null;
+}
+
+function throwIfDenied(decision: EntitlementDecision): void {
   if (decision.allowed) return;
 
   const status =
@@ -52,4 +79,35 @@ export async function assertApiEntitlement(
     },
     status
   );
+}
+
+export async function assertApiEntitlement(
+  headers: Record<string, string | string[] | undefined>,
+  feature: EntitlementFeature
+): Promise<void> {
+  const brand = resolveBrandConfig(process.env);
+  const user = await resolveApiEntitlementUser(headers);
+  const decision = await paywallHook({
+    feature,
+    user,
+    mode: getApiEntitlementMode(),
+    upgradeUrl: process.env.BILLING_UPGRADE_URL?.trim() || brand.upgradeUrl,
+  });
+  throwIfDenied(decision);
+}
+
+export async function assertCanGeneratePacket(
+  headers: Record<string, string | string[] | undefined>,
+  options?: { currentPacketCount?: number; jobId?: string }
+): Promise<void> {
+  const brand = resolveBrandConfig(process.env);
+  const user = await resolveApiEntitlementUser(headers);
+  const decision = await canGeneratePacket({
+    user,
+    currentPacketCount: options?.currentPacketCount,
+    jobId: options?.jobId,
+    mode: getApiEntitlementMode(),
+    upgradeUrl: process.env.BILLING_UPGRADE_URL?.trim() || brand.upgradeUrl,
+  });
+  throwIfDenied(decision);
 }

@@ -1,19 +1,23 @@
 import {
+  canGeneratePacket,
   createDefaultEntitlementProvider,
   normalizeHeaderReader,
+  paywallHook,
   resolveBrandConfig,
   type EntitlementDecision,
   type EntitlementFeature,
   type EntitlementMode,
   type EntitlementProvider,
+  type EntitlementUserContext,
 } from '@jobcraft/shared';
 import { NextResponse } from 'next/server';
+import { resolveRequestSession } from './auth';
 
 /**
  * Resolves the active entitlement gating mode.
  * - `open` (default): all endpoints remain accessible for standalone / local evaluation.
  * - `header_gate`: requires upstream auth/billing proxy headers (`x-tenant-user-id` / `x-user-id`,
- *   plus optional `x-entitlement-features`) before allowing gated mutations.
+ *   plus optional `x-entitlement-features`) or an authenticated Google session before allowing gated mutations.
  */
 export function getEntitlementMode(): EntitlementMode {
   return process.env.ENTITLEMENT_MODE?.trim() === 'header_gate'
@@ -22,9 +26,8 @@ export function getEntitlementMode(): EntitlementMode {
 }
 
 /**
- * Buyer extension point: replace `createDefaultEntitlementProvider(...)` with your own
- * `EntitlementProvider` backed by Clerk/Auth0/NextAuth sessions and Stripe/Paddle/internal
- * subscription entitlements.
+ * Buyer extension point: replace `createDefaultEntitlementProvider(...)` or register
+ * a custom policy via `registerPaywallHook()` backed by Stripe/Paddle/Clerk/Auth0/Supabase.
  */
 export function getEntitlementProvider(): EntitlementProvider {
   const brand = resolveBrandConfig(process.env);
@@ -35,24 +38,51 @@ export function getEntitlementProvider(): EntitlementProvider {
   });
 }
 
+async function resolveEntitlementUser(
+  req: Request
+): Promise<EntitlementUserContext | null> {
+  const provider = getEntitlementProvider();
+  const headerUser = await provider.resolveUser(normalizeHeaderReader(req.headers));
+  const session = resolveRequestSession(req);
+
+  if (headerUser) {
+    return {
+      ...headerUser,
+      provider: 'header',
+      email: headerUser.email || session.auth.user?.email,
+      name: session.auth.user?.name,
+    };
+  }
+
+  if (session.auth.authenticated && session.auth.user) {
+    return {
+      userId: session.auth.user.id,
+      email: session.auth.user.email,
+      name: session.auth.user.name,
+      provider: 'google',
+    };
+  }
+
+  return null;
+}
+
 export async function checkEntitlement(
   req: Request,
   feature: EntitlementFeature
 ): Promise<EntitlementDecision> {
-  const provider = getEntitlementProvider();
-  const user = await provider.resolveUser(normalizeHeaderReader(req.headers));
-  return provider.checkFeature(feature, user);
+  const brand = resolveBrandConfig(process.env);
+  const user = await resolveEntitlementUser(req);
+  return paywallHook({
+    feature,
+    user,
+    mode: getEntitlementMode(),
+    upgradeUrl: process.env.BILLING_UPGRADE_URL?.trim() || brand.upgradeUrl,
+  });
 }
 
-/**
- * Enforces an entitlement decision at the Next.js API boundary.
- * Returns `null` when allowed, or a 401/402 JSON NextResponse when blocked.
- */
-export async function enforceEntitlement(
-  req: Request,
-  feature: EntitlementFeature
-): Promise<NextResponse | null> {
-  const decision = await checkEntitlement(req, feature);
+function decisionToDeniedResponse(
+  decision: EntitlementDecision
+): NextResponse | null {
   if (decision.allowed) return null;
 
   const status = decision.code === 'AUTH_REQUIRED' ? 401 : 402;
@@ -67,4 +97,37 @@ export async function enforceEntitlement(
     },
     { status }
   );
+}
+
+/**
+ * Enforces an entitlement decision at the Next.js API boundary.
+ * Returns `null` when allowed, or a 401/402 JSON NextResponse when blocked.
+ */
+export async function enforceEntitlement(
+  req: Request,
+  feature: EntitlementFeature
+): Promise<NextResponse | null> {
+  const decision = await checkEntitlement(req, feature);
+  return decisionToDeniedResponse(decision);
+}
+
+/**
+ * Explicit gate checked before generating an application packet.
+ * Routes through `canGeneratePacket` -> `paywallHook` so a buyer can
+ * plug in billing/quota checks in one central location.
+ */
+export async function enforcePacketGenerationGate(
+  req: Request,
+  options?: { currentPacketCount?: number; jobId?: string }
+): Promise<NextResponse | null> {
+  const brand = resolveBrandConfig(process.env);
+  const user = await resolveEntitlementUser(req);
+  const decision = await canGeneratePacket({
+    user,
+    currentPacketCount: options?.currentPacketCount,
+    jobId: options?.jobId,
+    mode: getEntitlementMode(),
+    upgradeUrl: process.env.BILLING_UPGRADE_URL?.trim() || brand.upgradeUrl,
+  });
+  return decisionToDeniedResponse(decision);
 }

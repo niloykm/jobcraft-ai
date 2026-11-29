@@ -15,7 +15,11 @@ import {
   type UrlFetchStatus,
   type WorkMode,
 } from '@jobcraft/shared';
-import { getStoredProfile, saveStoredJob } from './store';
+import {
+  DEFAULT_WORKSPACE_KEY,
+  getStoredProfile,
+  saveStoredJob,
+} from './store';
 
 async function withTimeout<T>(
   promise: Promise<T>,
@@ -512,7 +516,8 @@ function buildCandidateCorpus(profile: CandidateProfile): string {
 }
 
 export async function processJobIntake(
-  dto: JobIntakeRequest & { profile?: CandidateProfile | null }
+  dto: JobIntakeRequest & { profile?: CandidateProfile | null },
+  workspaceKey = DEFAULT_WORKSPACE_KEY
 ): Promise<ParsedJobPost> {
   const rawUrl = dto.sourceUrl?.trim();
   const sourceUrl = rawUrl ? normalizeExternalUrl(rawUrl) : undefined;
@@ -612,7 +617,7 @@ export async function processJobIntake(
     }
   }
 
-  const profile = dto.profile ?? getStoredProfile();
+  const profile = dto.profile ?? getStoredProfile(workspaceKey);
   const atsPreview = profile
     ? analyzeAtsAlignment(
         profile.skills,
@@ -646,7 +651,7 @@ export async function processJobIntake(
   };
 
   if (combinedText.length >= 20) {
-    saveStoredJob(parsed);
+    saveStoredJob(parsed, workspaceKey);
   }
 
   return parsed;

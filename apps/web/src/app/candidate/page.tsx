@@ -1,6 +1,12 @@
 'use client';
 
-import { isPlaceholderCompany, type CandidateProfile, type VerifiedProject } from '@jobcraft/shared';
+import {
+  isOngoingOrIncompleteEducation,
+  isPlaceholderCompany,
+  type AuthSessionUser,
+  type CandidateProfile,
+  type VerifiedProject,
+} from '@jobcraft/shared';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertCircle,
@@ -27,7 +33,9 @@ import { Accordion } from '@/components/motion/Accordion';
 import { Reveal } from '@/components/motion/Reveal';
 import { SegmentedTabs } from '@/components/motion/SegmentedTabs';
 import {
+  AUTH_UPDATED_EVENT,
   clearProfile,
+  fetchAuthSession,
   fetchProfile,
   ingestProfile,
   parseResumeFile,
@@ -86,26 +94,41 @@ export default function CandidateGroundingPage() {
   );
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<EvidenceTab>('projects');
+  const [authUser, setAuthUser] = useState<AuthSessionUser | null>(null);
 
   useEffect(() => {
     let active = true;
-    fetchProfile()
-      .then((loaded) => {
-        if (!active) return;
-        if (loaded) {
+    const syncCandidateData = () => {
+      fetchAuthSession()
+        .then((session) => {
+          if (active) setAuthUser(session.user);
+        })
+        .catch(() => {
+          // ignore auth lookup errors when offline
+        });
+
+      fetchProfile()
+        .then((loaded) => {
+          if (!active) return;
           setProfile(loaded);
-          if (loaded.githubUsername) setGithubUsername(loaded.githubUsername);
-          if (loaded.rawResumeText) setResumeText(loaded.rawResumeText);
-        }
-      })
-      .catch(() => {
-        // ignore initial fetch failure when offline
-      })
-      .finally(() => {
-        if (active) setLoadingProfile(false);
-      });
+          if (loaded?.githubUsername) setGithubUsername(loaded.githubUsername);
+          else if (!loaded) setGithubUsername('');
+          if (loaded?.rawResumeText) setResumeText(loaded.rawResumeText);
+          else if (!loaded) setResumeText('');
+        })
+        .catch(() => {
+          // ignore initial fetch failure when offline
+        })
+        .finally(() => {
+          if (active) setLoadingProfile(false);
+        });
+    };
+
+    syncCandidateData();
+    window.addEventListener(AUTH_UPDATED_EVENT, syncCandidateData);
     return () => {
       active = false;
+      window.removeEventListener(AUTH_UPDATED_EVENT, syncCandidateData);
     };
   }, []);
 
@@ -421,23 +444,46 @@ export default function CandidateGroundingPage() {
             </div>
 
             <Accordion title="Optional Contact Overrides">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <input
-                  type="text"
-                  value={fullNameOverride}
-                  onChange={(e) => setFullNameOverride(e.target.value)}
-                  placeholder="Full Name override"
-                  aria-label="Full Name override"
-                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-sm text-[var(--text-primary)]"
-                />
-                <input
-                  type="email"
-                  value={emailOverride}
-                  onChange={(e) => setEmailOverride(e.target.value)}
-                  placeholder="Email override"
-                  aria-label="Email override"
-                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-sm text-[var(--text-primary)]"
-                />
+              <div className="space-y-3">
+                {authUser && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs">
+                    <span className="text-[var(--text-secondary)]">
+                      Signed in as{' '}
+                      <strong className="text-[var(--text-primary)]">
+                        {authUser.name}
+                      </strong>
+                      {authUser.email ? ` (${authUser.email})` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (authUser.name) setFullNameOverride(authUser.name);
+                        if (authUser.email) setEmailOverride(authUser.email);
+                      }}
+                      className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--accent-primary)] hover:border-[var(--accent-primary)]"
+                    >
+                      Use Google Info
+                    </button>
+                  </div>
+                )}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    value={fullNameOverride}
+                    onChange={(e) => setFullNameOverride(e.target.value)}
+                    placeholder="Full Name override"
+                    aria-label="Full Name override"
+                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-sm text-[var(--text-primary)]"
+                  />
+                  <input
+                    type="email"
+                    value={emailOverride}
+                    onChange={(e) => setEmailOverride(e.target.value)}
+                    placeholder="Email override"
+                    aria-label="Email override"
+                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-sm text-[var(--text-primary)]"
+                  />
+                </div>
               </div>
             </Accordion>
 
@@ -720,38 +766,46 @@ export default function CandidateGroundingPage() {
                     (profile.education.length === 0 ? (
                       <EmptyBox text="No education entries parsed yet. Paste or upload your resume to include education." />
                     ) : (
-                      profile.education.map((edu, idx) => (
-                        <Reveal
-                          key={edu.id}
-                          delay={Math.min(idx * 0.05, 0.25)}
-                        >
-                          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-                            <div className="flex flex-wrap items-baseline justify-between gap-2">
-                              <div className="flex items-center gap-2">
-                                <GraduationCap className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" />
-                                <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                                  {edu.degree}
-                                </h3>
+                      profile.education.map((edu, idx) => {
+                        const isOngoing = isOngoingOrIncompleteEducation(edu);
+                        return (
+                          <Reveal
+                            key={edu.id}
+                            delay={Math.min(idx * 0.05, 0.25)}
+                          >
+                            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+                              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <GraduationCap className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" />
+                                  <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                                    {edu.degree}
+                                  </h3>
+                                  {isOngoing && (
+                                    <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--accent-primary)]">
+                                      Status Preserved
+                                    </span>
+                                  )}
+                                </div>
+                                {edu.period && (
+                                  <span className="tabular-nums font-mono text-xs text-[var(--text-muted)]">
+                                    {edu.period}
+                                  </span>
+                                )}
                               </div>
-                              {edu.period && (
-                                <span className="tabular-nums font-mono text-xs text-[var(--text-muted)]">
-                                  {edu.period}
-                                </span>
+                              {edu.institution && (
+                                <p className="mt-1 text-sm text-[var(--text-secondary)]">
+                                  {edu.institution}
+                                </p>
+                              )}
+                              {edu.details && (
+                                <p className="mt-1 text-xs text-[var(--text-muted)]">
+                                  {edu.details}
+                                </p>
                               )}
                             </div>
-                            {edu.institution && (
-                              <p className="mt-1 text-sm text-[var(--text-secondary)]">
-                                {edu.institution}
-                              </p>
-                            )}
-                            {edu.details && (
-                              <p className="mt-1 text-xs text-[var(--text-muted)]">
-                                {edu.details}
-                              </p>
-                            )}
-                          </div>
-                        </Reveal>
-                      ))
+                          </Reveal>
+                        );
+                      })
                     ))}
                 </motion.div>
               </AnimatePresence>

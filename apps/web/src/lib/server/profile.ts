@@ -14,7 +14,7 @@ import {
   type VerifiedExperience,
   type VerifiedProject,
 } from '@jobcraft/shared';
-import { saveStoredProfile } from './store';
+import { DEFAULT_WORKSPACE_KEY, saveStoredProfile } from './store';
 
 interface GitHubUser {
   login: string;
@@ -306,7 +306,14 @@ function preprocessLatexIfPresent(raw: string): string {
     .replace(/\\subsection\*?\{([^}]*)\}/g, '\n### $1\n')
     .replace(
       /\\resumeSubheading\s*\{([^}]*)\}\s*\{([^}]*)\}\s*\{([^}]*)\}\s*\{([^}]*)\}/g,
-      '\n$1 — $3 | $2 | $4\n'
+      (_m, role: string, period: string, company: string, location: string) => {
+        const cleanRole = role.trim();
+        const cleanCompany = company.trim();
+        const cleanPeriod = period.trim();
+        const cleanLocation = location.trim();
+        const heading = cleanCompany ? `${cleanRole} — ${cleanCompany}` : cleanRole;
+        return `\n${[heading, cleanPeriod, cleanLocation].filter(Boolean).join(' | ')}\n`;
+      }
     )
     .replace(/\\resumeProjectHeading\s*\{([^}]*)\}\s*\{([^}]*)\}/g, '\n$1 | $2\n')
     .replace(/\\resumeItem\{([^}]*)\}/g, '- $1')
@@ -553,7 +560,8 @@ function mergeProjects(
 }
 
 export async function ingestCandidateProfile(
-  dto: IngestProfileRequest
+  dto: IngestProfileRequest,
+  workspaceKey = DEFAULT_WORKSPACE_KEY
 ): Promise<IngestProfileResponse> {
   const resumeText = dto.resumeText?.trim() ?? '';
   const normalizedUsername = extractGitHubUsername(dto.githubUsername);
@@ -662,6 +670,6 @@ export async function ingestCandidateProfile(
     updatedAt: new Date().toISOString(),
   };
 
-  saveStoredProfile(profile);
+  saveStoredProfile(profile, workspaceKey);
   return { profile, warnings };
 }

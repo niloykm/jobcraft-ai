@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'crypto';
+import { randomUUID } from 'crypto';
 import {
   BadRequestException,
   Injectable,
@@ -8,21 +8,20 @@ import {
   buildGmailDraftMimeMessage,
   buildGmailDraftUrl,
   GMAIL_COMPOSE_SCOPE,
-  isValidSafeReturnPath,
+  GOOGLE_IDENTITY_SCOPES,
   resolveBrandConfig,
   type CreateGmailDraftRequest,
   type CreateGmailDraftResponse,
   type GmailAuthUrlResponse,
   type GmailConnectionStatus,
+  type GmailOAuthTokens,
 } from '@jobcraft/shared';
-import { StorageService } from '../storage/storage.service';
-
-interface OAuthConfig {
-  clientId: string;
-  clientSecret: string;
-  redirectUri: string;
-  missingEnvVars: string[];
-}
+import {
+  AuthService,
+  type CookieMutation,
+  GMAIL_TOKEN_COOKIE_NAME,
+} from '../auth/auth.service';
+import { DEFAULT_WORKSPACE_KEY, StorageService } from '../storage/storage.service';
 
 interface GoogleTokenResponse {
   access_token?: string;
@@ -35,192 +34,66 @@ interface GoogleTokenResponse {
 
 @Injectable()
 export class GmailService {
-  constructor(private readonly storage: StorageService) {}
+  constructor(
+    private readonly storage: StorageService,
+    private readonly authService: AuthService
+  ) {}
 
-  getFrontendOrigin(): string {
-    const explicit = process.env.FRONTEND_URL?.trim();
-    if (explicit) return explicit.replace(/\/$/, '');
-    const corsFirst = process.env.CORS_ORIGIN?.split(',')[0]?.trim();
-    if (corsFirst) return corsFirst.replace(/\/$/, '');
-    return 'http://localhost:3000';
-  }
-
-  private getOAuthConfig(): OAuthConfig {
-    const clientId =
-      process.env.GOOGLE_CLIENT_ID?.trim() ||
-      process.env.GMAIL_CLIENT_ID?.trim() ||
-      '';
-    const clientSecret =
-      process.env.GOOGLE_CLIENT_SECRET?.trim() ||
-      process.env.GMAIL_CLIENT_SECRET?.trim() ||
-      '';
-    const port = process.env.API_PORT?.trim() || '4000';
-    const redirectUri =
-      process.env.GOOGLE_REDIRECT_URI?.trim() ||
-      `http://localhost:${port}/api/gmail/callback`;
-
-    const missingEnvVars: string[] = [];
-    if (!clientId) missingEnvVars.push('GOOGLE_CLIENT_ID');
-    if (!clientSecret) missingEnvVars.push('GOOGLE_CLIENT_SECRET');
-    if (!redirectUri) missingEnvVars.push('GOOGLE_REDIRECT_URI');
-
-    return { clientId, clientSecret, redirectUri, missingEnvVars };
-  }
-
-  getStatus(): GmailConnectionStatus {
-    const cfg = this.getOAuthConfig();
-    const oauthConfigured = Boolean(cfg.clientId && cfg.clientSecret);
-    const stored = this.storage.getGmailTokens();
-    const legacyRefresh = process.env.GMAIL_REFRESH_TOKEN?.trim();
-    const connected = Boolean(
-      stored?.accessToken ||
-        stored?.refreshToken ||
-        (oauthConfigured && legacyRefresh)
-    );
+  getStatus(
+    headers: Record<string, string | string[] | undefined> = {}
+  ): GmailConnectionStatus {
+    const cfg = this.authService.getOAuthConfig();
+    const session = this.authService.resolveSession(headers);
+    const stored = session.gmailTokens;
 
     return {
-      oauthConfigured,
-      connected,
-      scope: stored?.scope || (connected ? GMAIL_COMPOSE_SCOPE : undefined),
+      oauthConfigured: cfg.oauthConfigured,
+      connected: session.auth.gmailConnected,
+      accountEmail: session.auth.user?.email,
+      scope: stored?.scope || (session.auth.gmailConnected ? GMAIL_COMPOSE_SCOPE : undefined),
       connectedAt: stored?.connectedAt,
       redirectUri: cfg.redirectUri,
       missingEnvVars: cfg.missingEnvVars.length > 0 ? cfg.missingEnvVars : undefined,
     };
   }
 
-  createAuthUrl(returnTo?: string): GmailAuthUrlResponse {
-    const cfg = this.getOAuthConfig();
-    if (!cfg.clientId || !cfg.clientSecret) {
-      throw new BadRequestException(
-        `Google OAuth is not configured (${cfg.missingEnvVars.join(', ')} missing). Configure GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI.`
-      );
-    }
-
-    const state = randomBytes(24).toString('hex');
-    const safeReturnTo = isValidSafeReturnPath(returnTo);
-    this.storage.saveGmailOAuthState(state, safeReturnTo);
-
-    const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
-    url.searchParams.set('client_id', cfg.clientId);
-    url.searchParams.set('redirect_uri', cfg.redirectUri);
-    url.searchParams.set('response_type', 'code');
-    url.searchParams.set('scope', GMAIL_COMPOSE_SCOPE);
-    url.searchParams.set('access_type', 'offline');
-    url.searchParams.set('prompt', 'consent');
-    url.searchParams.set('include_granted_scopes', 'true');
-    url.searchParams.set('state', state);
-
-    return { url: url.toString(), state };
+  createAuthUrl(
+    returnTo?: string
+  ): GmailAuthUrlResponse & { cookies: CookieMutation[] } {
+    return this.authService.createAuthStart({
+      returnTo,
+      includeGmail: true,
+      flow: 'gmail',
+    });
   }
 
   buildFrontendRedirectUrl(
     returnPath: string,
     params: Record<string, string>
   ): string {
-    const target = new URL(
-      isValidSafeReturnPath(returnPath),
-      this.getFrontendOrigin()
-    );
-    for (const [key, value] of Object.entries(params)) {
-      if (value) target.searchParams.set(key, value);
-    }
-    return target.toString();
+    return this.authService.buildFrontendRedirectUrl(returnPath, params);
   }
 
   async handleCallback(
+    headers: Record<string, string | string[] | undefined>,
     code?: string,
     state?: string,
     oauthError?: string
-  ): Promise<{ redirectUrl: string }> {
-    if (oauthError) {
-      return {
-        redirectUrl: this.buildFrontendRedirectUrl('/packets', {
-          gmail: 'error',
-          reason:
-            oauthError === 'access_denied'
-              ? 'Google authorization was cancelled.'
-              : `Google OAuth error: ${oauthError}`,
-        }),
-      };
-    }
-
-    if (!code || !state) {
-      return {
-        redirectUrl: this.buildFrontendRedirectUrl('/packets', {
-          gmail: 'error',
-          reason: 'Missing OAuth authorization code or state.',
-        }),
-      };
-    }
-
-    const consumed = this.storage.consumeGmailOAuthState(state);
-    if (!consumed) {
-      return {
-        redirectUrl: this.buildFrontendRedirectUrl('/packets', {
-          gmail: 'error',
-          reason: 'Invalid or expired OAuth session. Please try connecting again.',
-        }),
-      };
-    }
-
-    const cfg = this.getOAuthConfig();
-    if (!cfg.clientId || !cfg.clientSecret) {
-      return {
-        redirectUrl: this.buildFrontendRedirectUrl(consumed.returnTo, {
-          gmail: 'error',
-          reason: 'Google OAuth credentials are missing on the server.',
-        }),
-      };
-    }
-
-    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        code,
-        client_id: cfg.clientId,
-        client_secret: cfg.clientSecret,
-        redirect_uri: cfg.redirectUri,
-        grant_type: 'authorization_code',
-      }),
+  ): Promise<{ redirectUrl: string; cookies: CookieMutation[] }> {
+    return this.authService.handleCallback({
+      headers,
+      code,
+      state,
+      oauthError,
+      defaultFlow: 'gmail',
     });
-
-    const tokenData = (await tokenRes.json().catch(() => ({}))) as GoogleTokenResponse;
-    if (!tokenRes.ok || !tokenData.access_token) {
-      return {
-        redirectUrl: this.buildFrontendRedirectUrl(consumed.returnTo, {
-          gmail: 'error',
-          reason:
-            tokenData.error_description ||
-            tokenData.error ||
-            `Unable to exchange OAuth code (HTTP ${tokenRes.status}).`,
-        }),
-      };
-    }
-
-    const existing = this.storage.getGmailTokens();
-    const expiryDate =
-      typeof tokenData.expires_in === 'number'
-        ? Date.now() + tokenData.expires_in * 1000
-        : undefined;
-
-    this.storage.saveGmailTokens({
-      accessToken: tokenData.access_token,
-      refreshToken: tokenData.refresh_token || existing?.refreshToken,
-      expiryDate,
-      scope: tokenData.scope || GMAIL_COMPOSE_SCOPE,
-      connectedAt: new Date().toISOString(),
-    });
-
-    return {
-      redirectUrl: this.buildFrontendRedirectUrl(consumed.returnTo, {
-        gmail: 'connected',
-      }),
-    };
   }
 
-  async disconnect(): Promise<{ disconnected: boolean }> {
-    const stored = this.storage.getGmailTokens();
+  async disconnect(
+    headers: Record<string, string | string[] | undefined> = {}
+  ): Promise<{ disconnected: boolean; cookies: CookieMutation[] }> {
+    const session = this.authService.resolveSession(headers);
+    const stored = session.gmailTokens;
     const revokeToken = stored?.refreshToken || stored?.accessToken;
     if (revokeToken) {
       try {
@@ -233,13 +106,39 @@ export class GmailService {
         // best-effort token revocation
       }
     }
-    this.storage.clearGmailTokens();
-    return { disconnected: true };
+    this.storage.clearGmailTokens(session.workspaceKey);
+
+    const cookies: CookieMutation[] = [
+      { name: GMAIL_TOKEN_COOKIE_NAME, value: '', maxAge: 0 },
+    ];
+    if (session.auth.user) {
+      cookies.push(
+        this.authService.buildSessionCookie(
+          {
+            ...session.auth.user,
+            gmailConnected: false,
+            gmailScope: GOOGLE_IDENTITY_SCOPES,
+          },
+          session.workspaceKey
+        )
+      );
+    }
+
+    return { disconnected: true, cookies };
   }
 
-  private async resolveAccessToken(forceRefresh = false): Promise<string> {
-    const cfg = this.getOAuthConfig();
-    const stored = this.storage.getGmailTokens();
+  private async resolveAccessToken(
+    headers: Record<string, string | string[] | undefined>,
+    forceRefresh = false
+  ): Promise<{
+    accessToken: string;
+    refreshedTokens?: GmailOAuthTokens;
+    workspaceKey: string;
+  }> {
+    const cfg = this.authService.getOAuthConfig();
+    const session = this.authService.resolveSession(headers);
+    const stored = session.gmailTokens;
+    const workspaceKey = session.workspaceKey || DEFAULT_WORKSPACE_KEY;
     const legacyRefresh = process.env.GMAIL_REFRESH_TOKEN?.trim();
 
     if (
@@ -247,22 +146,22 @@ export class GmailService {
       stored?.accessToken &&
       (!stored.expiryDate || stored.expiryDate - Date.now() > 60_000)
     ) {
-      return stored.accessToken;
+      return { accessToken: stored.accessToken, workspaceKey };
     }
 
     const refreshToken = stored?.refreshToken || legacyRefresh;
     if (!refreshToken) {
       if (!forceRefresh && stored?.accessToken && !stored.expiryDate) {
-        return stored.accessToken;
+        return { accessToken: stored.accessToken, workspaceKey };
       }
       throw new UnauthorizedException({
         code: 'GMAIL_NOT_CONNECTED',
         message:
-          'Connect your Gmail account first to create drafts with PDF attachments.',
+          'Sign in with Google or connect Gmail first to create drafts with PDF attachments.',
       });
     }
 
-    if (!cfg.clientId || !cfg.clientSecret) {
+    if (!cfg.oauthConfigured) {
       throw new UnauthorizedException({
         code: 'GMAIL_NOT_CONNECTED',
         message: 'Google OAuth credentials are not configured on the server.',
@@ -287,7 +186,7 @@ export class GmailService {
         tokenRes.status === 400 ||
         tokenRes.status === 401
       ) {
-        this.storage.clearGmailTokens();
+        this.storage.clearGmailTokens(workspaceKey);
         throw new UnauthorizedException({
           code: 'GMAIL_REAUTH_REQUIRED',
           message:
@@ -305,20 +204,26 @@ export class GmailService {
         ? Date.now() + tokenData.expires_in * 1000
         : undefined;
 
-    this.storage.saveGmailTokens({
+    const refreshedTokens: GmailOAuthTokens = {
       accessToken: tokenData.access_token,
       refreshToken: tokenData.refresh_token || refreshToken,
       expiryDate,
       scope: tokenData.scope || stored?.scope || GMAIL_COMPOSE_SCOPE,
       connectedAt: stored?.connectedAt || new Date().toISOString(),
-    });
+    };
+    this.storage.saveGmailTokens(refreshedTokens, workspaceKey);
 
-    return tokenData.access_token;
+    return {
+      accessToken: tokenData.access_token,
+      refreshedTokens,
+      workspaceKey,
+    };
   }
 
   async createDraft(
-    dto: CreateGmailDraftRequest
-  ): Promise<CreateGmailDraftResponse> {
+    dto: CreateGmailDraftRequest,
+    headers: Record<string, string | string[] | undefined> = {}
+  ): Promise<CreateGmailDraftResponse & { cookies: CookieMutation[] }> {
     if (!dto.subject?.trim() || !dto.body?.trim()) {
       throw new BadRequestException('Email subject and body are required.');
     }
@@ -355,17 +260,17 @@ export class GmailService {
         }),
       });
 
-    let accessToken = await this.resolveAccessToken(false);
-    let draftRes = await postDraft(accessToken);
+    let tokenInfo = await this.resolveAccessToken(headers, false);
+    let draftRes = await postDraft(tokenInfo.accessToken);
 
     if (draftRes.status === 401) {
-      accessToken = await this.resolveAccessToken(true);
-      draftRes = await postDraft(accessToken);
+      tokenInfo = await this.resolveAccessToken(headers, true);
+      draftRes = await postDraft(tokenInfo.accessToken);
     }
 
     if (!draftRes.ok) {
       if (draftRes.status === 401) {
-        this.storage.clearGmailTokens();
+        this.storage.clearGmailTokens(tokenInfo.workspaceKey);
         throw new UnauthorizedException({
           code: 'GMAIL_REAUTH_REQUIRED',
           message:
@@ -393,10 +298,15 @@ export class GmailService {
     const draftId = draftData.id || 'created';
     const messageId = draftData.message?.id || '';
 
+    const cookies: CookieMutation[] = tokenInfo.refreshedTokens
+      ? [this.authService.buildTokenCookie(tokenInfo.workspaceKey, tokenInfo.refreshedTokens)]
+      : [];
+
     return {
       draftId,
       messageId,
       gmailDraftUrl: buildGmailDraftUrl(messageId),
+      cookies,
     };
   }
 }

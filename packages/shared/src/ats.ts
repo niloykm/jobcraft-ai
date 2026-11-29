@@ -526,11 +526,23 @@ export function escapeLatex(value: string): string {
 }
 
 const PLACEHOLDER_COMPANY_RE =
-  /^(?:company|verified experience|unknown company|employer|organization|n\/a|none|-+)$/i;
+  /^(?:company(?:\s+name)?|your\s+company|\[company\]|verified\s+experience|unknown\s+company|employer|organization|hiring\s+team|n\/a|none|tbd|-+)$/i;
 
 export function isPlaceholderCompany(company?: string): boolean {
   const trimmed = company?.trim();
   return !trimmed || PLACEHOLDER_COMPANY_RE.test(trimmed);
+}
+
+export function stripTrailingPlaceholderCompany(value: string): string {
+  if (!value) return '';
+  return value
+    .replace(
+      /\s*(?:[—–\-|])\s*(?:Company(?:\s+Name)?|Your\s+Company|\[Company\]|Verified\s+Experience|Unknown\s+Company|Employer|Organization|N\/A)\s*$/i,
+      ''
+    )
+    .replace(/\s*[—–|]+\s*$/g, '')
+    .replace(/\s+-\s*$/g, '')
+    .trim();
 }
 
 export function normalizeInlinePunctuation(text: string): string {
@@ -563,7 +575,7 @@ export function normalizeInlinePunctuation(text: string): string {
 }
 
 const BOILERPLATE_README_HEADINGS =
-  /^(?:table of contents|contents|installation|setup|getting started|usage|development(?: and build commands)?|build commands|deployment|scripts|environment variables|api reference|contributing|credits(?: and acknowledgments)?|acknowledgments|license|project overview|overview|features|tech stack|screenshots?)$/i;
+  /^(?:table of contents|contents|installation|setup|getting started(?: with create react app)?|usage|development(?: and build commands)?|build commands|deployment|deploy on vercel|learn more|scripts|environment variables|api reference|contributing|credits(?: and acknowledgments)?|acknowledgments|license|project overview|overview|features|tech stack|screenshots?|react\s*\+\s*vite|vite\s*\+\s*react|create react app)$/i;
 
 const BOILERPLATE_README_LINES =
   /^(?:this template provides a minimal setup to get react working in vite|currently,\s*two official plugins are available)/i;
@@ -627,10 +639,11 @@ export function cleanReadmeText(raw: string, repoName?: string): string | undefi
       if (nextLower.startsWith(curLower)) {
         continue;
       }
+      const curCompact = curLower.replace(/[^a-z0-9]/g, '');
       if (
         repoKey &&
         i === 0 &&
-        curLower.replace(/[^a-z0-9]/g, '') === repoKey &&
+        (curCompact === repoKey || curCompact.startsWith(repoKey)) &&
         entries.length > 1
       ) {
         continue;
@@ -653,7 +666,15 @@ export function cleanReadmeText(raw: string, repoName?: string): string | undefi
 }
 
 const PERIOD_HINT_RE =
-  /(?:(?:19|20)\d{2}|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{4}\b|\b(?:present|current|ongoing|in\s+progress|pursuing|expected|uncompleted)\b)/i;
+  /(?:(?:19|20)\d{2}|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{4}\b|\b(?:present|current|ongoing|in\s+progress|pursuing|expected|uncompleted|incomplete|enrolled|candidate|discontinued|paused|semester\s+\d+|year\s+\d+)\b)/i;
+
+const ONGOING_EDUCATION_RE =
+  /(?:\b(?:present|current|ongoing|in\s+progress|pursuing|expected|uncompleted|incomplete|enrolled|candidate|discontinued|paused)\b|(?:19|20)\d{2}\s*[–—-]\s*$)/i;
+
+export function isOngoingOrIncompleteEducation(edu: VerifiedEducation): boolean {
+  const combined = `${edu.period || ''} ${edu.degree || ''} ${edu.details || ''}`.trim();
+  return Boolean(combined && ONGOING_EDUCATION_RE.test(combined));
+}
 
 const LOCATION_HINT_RE =
   /^(?:remote|hybrid|on-?site|worldwide|global|[A-Za-z .'-]+,\s*[A-Za-z .'-]+)$/i;
@@ -680,7 +701,7 @@ function looksLikeLocationSegment(segment: string): boolean {
 }
 
 const DATE_RANGE_RE =
-  /\b(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2}\s*[–—-]\s*(?:(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2}|present|current|ongoing|now|expected(?:\s+\d{4})?)?\b/gi;
+  /\b(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2}\s*[–—-]\s*(?:(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?(?:19|20)\d{2}|present|current|ongoing|now|in\s+progress|pursuing|uncompleted|incomplete|expected(?:\s+\d{4})?)?(?=\s|[)|,;]|$)/gi;
 
 function splitResumeHeadingSegments(line: string): string[] {
   const normalized = line
@@ -783,7 +804,9 @@ export function parseExperienceSection(lines: string[]): VerifiedExperience[] {
     }
 
     const first = extractTrailingParenMeta(segments[0] || '');
-    const role = normalizeInlinePunctuation(first.main || line.replace(/^#+\s*/, '').trim());
+    const role = stripTrailingPlaceholderCompany(
+      normalizeInlinePunctuation(first.main || line.replace(/^#+\s*/, '').trim())
+    );
     let company = '';
     let period = '';
     let location: string | undefined;
@@ -801,8 +824,8 @@ export function parseExperienceSection(lines: string[]): VerifiedExperience[] {
       } else if (looksLikeLocationSegment(token) && !location) {
         location = normalizeInlinePunctuation(token);
       } else if (!company && !isPlaceholderCompany(token)) {
-        company = normalizeInlinePunctuation(token);
-      } else if (!location) {
+        company = stripTrailingPlaceholderCompany(normalizeInlinePunctuation(token));
+      } else if (!location && !isPlaceholderCompany(token)) {
         location = normalizeInlinePunctuation(token);
       }
     }
@@ -821,11 +844,39 @@ export function parseExperienceSection(lines: string[]): VerifiedExperience[] {
   return experiences;
 }
 
-function normalizeEducationPeriod(raw: string): string {
+export function normalizeEducationPeriod(raw: string): string {
   const cleaned = normalizeInlinePunctuation(raw)
     .replace(/\s*[–—-]\s*$/, ' – Ongoing')
+    .replace(
+      /(\b(?:19|20)\d{2})\s*[–—-]\s*(present|current|ongoing|now|in\s+progress|pursuing|uncompleted|incomplete|expected(?:\s+(?:19|20)\d{2})?)/gi,
+      '$1 – $2'
+    )
     .trim();
   return cleaned;
+}
+
+export function guardEducationClaims(
+  text: string,
+  education: VerifiedEducation[]
+): { text: string; fixed: boolean } {
+  if (!text || education.length === 0) return { text, fixed: false };
+  const hasOngoing = education.some((edu) => isOngoingOrIncompleteEducation(edu));
+  const hasCompleted = education.some((edu) => !isOngoingOrIncompleteEducation(edu));
+  if (!hasOngoing || hasCompleted) return { text, fixed: false };
+
+  let fixed = false;
+  const guarded = text.replace(
+    /\b(?:graduated with|completed my|earned my|completed a|graduated in)\b/gi,
+    (match) => {
+      fixed = true;
+      return /\bwith\b/i.test(match)
+        ? 'pursuing'
+        : /\bin\b/i.test(match)
+          ? 'enrolled in'
+          : 'pursuing my';
+    }
+  );
+  return { text: normalizeInlinePunctuation(guarded), fixed };
 }
 
 export function parseEducationSection(lines: string[]): VerifiedEducation[] {
@@ -860,9 +911,21 @@ export function parseEducationSection(lines: string[]): VerifiedEducation[] {
       for (const seg of contParts) {
         const { main, meta } = extractTrailingParenMeta(seg);
         for (const token of [main, ...meta].filter(Boolean)) {
-          if (looksLikePeriodSegment(token) && !last.period) {
-            last.period = normalizeEducationPeriod(token);
-            consumed = true;
+          if (looksLikePeriodSegment(token)) {
+            if (!last.period) {
+              last.period = normalizeEducationPeriod(token);
+              consumed = true;
+            } else if (
+              /^(?:19|20)\d{2}$/.test(last.period.trim()) &&
+              ONGOING_EDUCATION_RE.test(token)
+            ) {
+              last.period = `${last.period.trim()} – ${normalizeEducationPeriod(token)}`;
+              consumed = true;
+            } else {
+              const detail = normalizeInlinePunctuation(token);
+              last.details = last.details ? `${last.details}; ${detail}` : detail;
+              consumed = true;
+            }
           } else if (
             !last.institution &&
             (INSTITUTION_HINT_RE.test(token) || (!looksLikePeriodSegment(token) && token.length <= 80))
@@ -975,13 +1038,12 @@ export function sanitizeResumeMarkdown(markdown: string): string {
       let heading = trimmed
         .slice(4)
         .replace(
-          /\s+[—–-]\s+(?:Company|Verified Experience|Unknown Company)(?=\s*(?:\(|$))/gi,
+          /\s+[—–-]\s+(?:Company(?:\s+Name)?|Your\s+Company|\[Company\]|Verified\s+Experience|Unknown\s+Company|Employer|Organization|N\/A)(?=\s*(?:\(|$))/gi,
           ''
         )
         .replace(/\(\s*\)/g, '')
-        .replace(/\s*[—–|-]\s*$/g, '')
         .trim();
-      heading = normalizeInlinePunctuation(heading);
+      heading = stripTrailingPlaceholderCompany(normalizeInlinePunctuation(heading));
       out.push(`### ${heading}`);
       continue;
     }
@@ -1088,10 +1150,11 @@ export function buildAtsMarkdown(input: AtsBuildInput): string {
   if (profile.experiences.length > 0) {
     lines.push('## Experience');
     for (const exp of profile.experiences) {
-      const role = normalizeInlinePunctuation(exp.role);
-      const company = isPlaceholderCompany(exp.company)
-        ? ''
-        : normalizeInlinePunctuation(exp.company);
+      const role = stripTrailingPlaceholderCompany(normalizeInlinePunctuation(exp.role));
+      const cleanCompany = stripTrailingPlaceholderCompany(
+        normalizeInlinePunctuation(exp.company)
+      );
+      const company = isPlaceholderCompany(cleanCompany) ? '' : cleanCompany;
       const meta = [exp.period, exp.location]
         .map((m) => normalizeInlinePunctuation(m || ''))
         .filter(Boolean)
@@ -1173,10 +1236,11 @@ export function buildAtsPlainText(input: AtsBuildInput): string {
   if (profile.experiences.length > 0) {
     lines.push('EXPERIENCE');
     for (const exp of profile.experiences) {
-      const role = normalizeInlinePunctuation(exp.role);
-      const company = isPlaceholderCompany(exp.company)
-        ? ''
-        : normalizeInlinePunctuation(exp.company);
+      const role = stripTrailingPlaceholderCompany(normalizeInlinePunctuation(exp.role));
+      const cleanCompany = stripTrailingPlaceholderCompany(
+        normalizeInlinePunctuation(exp.company)
+      );
+      const company = isPlaceholderCompany(cleanCompany) ? '' : cleanCompany;
       const meta = [exp.period, exp.location]
         .map((m) => normalizeInlinePunctuation(m || ''))
         .filter(Boolean)
@@ -1267,10 +1331,11 @@ export function buildAtsLatex(input: AtsBuildInput): string {
   if (profile.experiences.length > 0) {
     sections.push('\\section*{Experience}');
     for (const exp of profile.experiences) {
-      const role = normalizeInlinePunctuation(exp.role);
-      const company = isPlaceholderCompany(exp.company)
-        ? ''
-        : normalizeInlinePunctuation(exp.company);
+      const role = stripTrailingPlaceholderCompany(normalizeInlinePunctuation(exp.role));
+      const cleanCompany = stripTrailingPlaceholderCompany(
+        normalizeInlinePunctuation(exp.company)
+      );
+      const company = isPlaceholderCompany(cleanCompany) ? '' : cleanCompany;
       const meta = [exp.period, exp.location]
         .map((m) => normalizeInlinePunctuation(m || ''))
         .filter(Boolean)

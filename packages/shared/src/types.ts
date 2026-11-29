@@ -119,6 +119,92 @@ export interface PromptAnswer {
   answer: string;
 }
 
+export type AuthProviderMode = 'google' | 'demo';
+
+export interface AuthSessionUser {
+  id: string;
+  provider: AuthProviderMode;
+  email?: string;
+  name: string;
+  avatarUrl?: string;
+  gmailConnected: boolean;
+  gmailScope?: string;
+  signedInAt: string;
+}
+
+export interface AuthSessionState {
+  mode: AuthProviderMode;
+  authenticated: boolean;
+  oauthConfigured: boolean;
+  gmailConnected: boolean;
+  user: AuthSessionUser | null;
+  redirectUri: string;
+  missingEnvVars?: string[];
+}
+
+export type PacketStatus =
+  | 'draft_ready'
+  | 'gmail_drafted'
+  | 'applied'
+  | 'follow_up_due';
+
+export type GroundingSourceType =
+  | 'resume_summary'
+  | 'resume_experience'
+  | 'resume_project'
+  | 'github_repo'
+  | 'resume_education'
+  | 'verified_skills';
+
+export interface GroundingEvidenceRef {
+  sourceType: GroundingSourceType;
+  label: string;
+  detail?: string;
+  url?: string;
+}
+
+export interface SectionGroundingProof {
+  section:
+    | 'Summary'
+    | 'Experience'
+    | 'Projects'
+    | 'Technical Skills'
+    | 'Education';
+  claimSummary: string;
+  sources: GroundingEvidenceRef[];
+  verifiedCount: number;
+}
+
+export interface TailoringDiffSummary {
+  prioritizedSkills: string[];
+  prioritizedProjects: string[];
+  excludedMissingSkills: string[];
+  adjacentSkillsFramed: string[];
+  summaryTailored: boolean;
+  baseSummaryExcerpt?: string;
+  tailoredSummaryExcerpt?: string;
+  formattingFixesApplied: string[];
+}
+
+export interface InterviewTalkingPoint {
+  topic: string;
+  point: string;
+  evidenceSource: string;
+}
+
+export interface InterviewQuestionItem {
+  question: string;
+  focusArea: string;
+  suggestedApproach: string;
+  supportingEvidence?: string;
+}
+
+export interface InterviewPrepKit {
+  talkingPoints: InterviewTalkingPoint[];
+  likelyQuestions: InterviewQuestionItem[];
+  followUpAngles: string[];
+}
+
 export interface GenerateApplicationRequest {
   jobId?: string;
   job?: ParsedJobPost;
@@ -132,6 +218,11 @@ export interface UpdateApplicationRequest {
   shortPitch?: string;
   emailSubject?: string;
   emailBody?: string;
+  status?: PacketStatus;
+  followUpNotes?: string;
+  followUpDate?: string;
+  lastGmailDraftUrl?: string;
+  lastGmailDraftedAt?: string;
   packet?: ApplicationPacket;
 }
 
@@ -160,6 +251,15 @@ export interface ApplicationPacket {
   emailBody: string;
   promptChecklist: PromptAnswer[];
   groundingNotes: string[];
+  status?: PacketStatus;
+  statusUpdatedAt?: string;
+  followUpNotes?: string;
+  followUpDate?: string;
+  lastGmailDraftUrl?: string;
+  lastGmailDraftedAt?: string;
+  groundingProof?: SectionGroundingProof[];
+  diffSummary?: TailoringDiffSummary;
+  interviewPrep?: InterviewPrepKit;
 }
 
 export interface CreateGmailDraftRequest {
@@ -188,6 +288,7 @@ export interface GmailOAuthTokens {
 export interface GmailConnectionStatus {
   oauthConfigured: boolean;
   connected: boolean;
+  accountEmail?: string;
   scope?: string;
   connectedAt?: string;
   redirectUri: string;
@@ -210,5 +311,6 @@ export interface HealthResponse {
   gmailConfigured: boolean;
   gmailOauthConfigured?: boolean;
   gmailConnected?: boolean;
+  googleAuthConfigured?: boolean;
   timestamp: string;
 }

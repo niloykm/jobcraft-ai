@@ -15,7 +15,7 @@ import {
   type VerifiedExperience,
   type VerifiedProject,
 } from '@jobcraft/shared';
-import { StorageService } from '../storage/storage.service';
+import { DEFAULT_WORKSPACE_KEY, StorageService } from '../storage/storage.service';
 
 interface GitHubUser {
   login: string;
@@ -58,12 +58,12 @@ interface ParsedResume {
 export class ProfileService {
   constructor(private readonly storage: StorageService) {}
 
-  getProfile(): CandidateProfile | null {
-    return this.storage.getProfile();
+  getProfile(workspaceKey = DEFAULT_WORKSPACE_KEY): CandidateProfile | null {
+    return this.storage.getProfile(workspaceKey);
   }
 
-  clearProfile(): void {
-    this.storage.clearProfile();
+  clearProfile(workspaceKey = DEFAULT_WORKSPACE_KEY): void {
+    this.storage.clearProfile(workspaceKey);
   }
 
   async parseUploadedFile(file: {
@@ -190,7 +190,10 @@ export class ProfileService {
     };
   }
 
-  async ingest(dto: IngestProfileRequest): Promise<IngestProfileResponse> {
+  async ingest(
+    dto: IngestProfileRequest,
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): Promise<IngestProfileResponse> {
     const resumeText = dto.resumeText?.trim() ?? '';
     const normalizedUsername = this.extractGitHubUsername(dto.githubUsername);
     const repoUrls = (dto.repoUrls ?? []).map((u) => u.trim()).filter(Boolean);
@@ -289,7 +292,7 @@ export class ProfileService {
       updatedAt: new Date().toISOString(),
     };
 
-    this.storage.saveProfile(profile);
+    this.storage.saveProfile(profile, workspaceKey);
     return { profile, warnings };
   }
 
@@ -590,7 +593,12 @@ export class ProfileService {
       .replace(/\\subsection\*?\{([^}]*)\}/g, '\n### $1\n')
       .replace(
         /\\resumeSubheading\s*\{([^}]*)\}\s*\{([^}]*)\}\s*\{([^}]*)\}\s*\{([^}]*)\}/g,
-        '\n$1 — $3 | $2 | $4\n'
+        (_m, role: string, period: string, company: string, location: string) => {
+          const cleanRole = role.trim();
+          const cleanCompany = company.trim();
+          const heading = cleanCompany ? `${cleanRole} — ${cleanCompany}` : cleanRole;
+          return `\n${[heading, period.trim(), location.trim()].filter(Boolean).join(' | ')}\n`;
+        }
       )
       .replace(/\\resumeProjectHeading\s*\{([^}]*)\}\s*\{([^}]*)\}/g, '\n$1 | $2\n')
       .replace(/\\resumeItem\{([^}]*)\}/g, '- $1')

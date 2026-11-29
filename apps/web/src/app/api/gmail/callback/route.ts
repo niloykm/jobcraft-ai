@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { applyCookieMutations } from '@/lib/server/auth';
 import { getRequestOrigin, handleGmailCallback } from '@/lib/server/gmail';
 
 export const runtime = 'nodejs';
@@ -11,11 +12,14 @@ export async function GET(req: Request) {
   const state = searchParams.get('state') ?? undefined;
   const oauthError = searchParams.get('error') ?? undefined;
 
-  const { redirectUrl } = await handleGmailCallback(
+  const { redirectUrl, cookies } = await handleGmailCallback(
+    req,
     code,
     state,
     oauthError,
     origin
   );
-  return NextResponse.redirect(redirectUrl);
+  const res = NextResponse.redirect(redirectUrl);
+  applyCookieMutations(res, origin, cookies);
+  return res;
 }

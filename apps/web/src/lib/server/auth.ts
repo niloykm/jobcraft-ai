@@ -1,0 +1,696 @@
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  createHmac,
+  randomBytes,
+  timingSafeEqual,
+} from 'crypto';
+import {
+  GOOGLE_IDENTITY_SCOPES,
+  GOOGLE_SIGNIN_SCOPES,
+  hasGmailComposeScope,
+  isValidSafeReturnPath,
+  type AuthSessionState,
+  type AuthSessionUser,
+  type GmailOAuthTokens,
+} from '@jobcraft/shared';
+import type { NextResponse } from 'next/server';
+import {
+  clearStoredGmailTokens,
+  consumeStoredGmailOAuthState,
+  DEFAULT_WORKSPACE_KEY,
+  getStoredGmailTokens,
+  saveStoredGmailOAuthState,
+  saveStoredGmailTokens,
+} from './store';
+
+export const SESSION_COOKIE_NAME = 'jc_session';
+export const OAUTH_STATE_COOKIE_NAME = 'jc_oauth_state';
+export const GMAIL_TOKEN_COOKIE_NAME = 'jc_gmail_tok';
+
+const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+const OAUTH_STATE_TTL_SECONDS = 10 * 60;
+
+export class GmailApiError extends Error {
+  readonly statusCode: number;
+  readonly code?: string;
+
+  constructor(message: string, statusCode = 400, code?: string) {
+    super(message);
+    this.name = 'GmailApiError';
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+export interface GoogleOAuthConfig {
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+  missingEnvVars: string[];
+  oauthConfigured: boolean;
+}
+
+interface SignedSessionPayload {
+  user: AuthSessionUser;
+  workspaceKey: string;
+  exp: number;
+}
+
+interface SignedOAuthStatePayload {
+  state: string;
+  returnTo: string;
+  flow: 'signin' | 'gmail';
+  includeGmail: boolean;
+  createdAt: number;
+}
+
+interface EncryptedTokenCookiePayload {
+  workspaceKey: string;
+  tokens: GmailOAuthTokens;
+}
+
+interface GoogleTokenResponse {
+  access_token?: string;
+  refresh_token?: string;
+  expires_in?: number;
+  scope?: string;
+  id_token?: string;
+  error?: string;
+  error_description?: string;
+}
+
+interface GoogleUserInfoResponse {
+  sub?: string;
+  email?: string;
+  name?: string;
+  picture?: string;
+}
+
+export interface CookieMutation {
+  name: string;
+  value: string;
+  maxAge: number;
+}
+
+function getAuthSecret(): string {
+  const explicit =
+    process.env.AUTH_SESSION_SECRET?.trim() ||
+    process.env.NEXTAUTH_SECRET?.trim();
+  if (explicit) return explicit;
+
+  const clientSecret =
+    process.env.GOOGLE_CLIENT_SECRET?.trim() ||
+    process.env.GMAIL_CLIENT_SECRET?.trim();
+  if (clientSecret) {
+    return createHash('sha256').update(`jc-session:${clientSecret}`).digest('hex');
+  }
+
+  return 'jobcraft-local-demo-session-key';
+}
+
+function getEncryptionKey(): Buffer {
+  return createHash('sha256').update(`jc-enc:${getAuthSecret()}`).digest();
+}
+
+function signPayload(payload: unknown): string {
+  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = createHmac('sha256', getAuthSecret()).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+
+function verifySignedPayload<T>(token?: string): T | null {
+  if (!token) return null;
+  const dot = token.indexOf('.');
+  if (dot <= 0) return null;
+  const body = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  if (!body || !sig) return null;
+
+  const expected = createHmac('sha256', getAuthSecret()).update(body).digest('base64url');
+  const sigBuf = Buffer.from(sig, 'utf8');
+  const expBuf = Buffer.from(expected, 'utf8');
+  if (sigBuf.length !== expBuf.length || !timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
+  try {
+    return JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as T;
+  } catch {
+    return null;
+  }
+}
+
+export function encryptTokenPayload(payload: EncryptedTokenCookiePayload): string {
+  const key = getEncryptionKey();
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const plaintext = Buffer.from(JSON.stringify(payload), 'utf8');
+  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
+}
+
+function decryptTokenPayload(token?: string): EncryptedTokenCookiePayload | null {
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [ivRaw, tagRaw, dataRaw] = parts;
+  if (!ivRaw || !tagRaw || !dataRaw) return null;
+
+  try {
+    const key = getEncryptionKey();
+    const decipher = createDecipheriv(
+      'aes-256-gcm',
+      key,
+      Buffer.from(ivRaw, 'base64url')
+    );
+    decipher.setAuthTag(Buffer.from(tagRaw, 'base64url'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(dataRaw, 'base64url')),
+      decipher.final(),
+    ]);
+    return JSON.parse(decrypted.toString('utf8')) as EncryptedTokenCookiePayload;
+  } catch {
+    return null;
+  }
+}
+
+export function parseRequestCookies(req: Request): Record<string, string> {
+  const header = req.headers.get('cookie');
+  if (!header) return {};
+  const cookies: Record<string, string> = {};
+  for (const part of header.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const rawVal = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      cookies[key] = decodeURIComponent(rawVal);
+    } catch {
+      cookies[key] = rawVal;
+    }
+  }
+  return cookies;
+}
+
+export function getRequestOrigin(req: Request): string {
+  const fwdHost = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim();
+  const fwdProto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim();
+  if (fwdHost) {
+    const scheme = fwdProto === 'http' || fwdProto === 'https' ? fwdProto : 'https';
+    return `${scheme}://${fwdHost}`;
+  }
+  try {
+    return new URL(req.url).origin;
+  } catch {
+    return process.env.APP_URL?.trim()?.replace(/\/$/, '') || 'http://localhost:3000';
+  }
+}
+
+export function isHttpsOrigin(origin: string): boolean {
+  return origin.toLowerCase().startsWith('https://');
+}
+
+export function applyCookieMutations(
+  res: NextResponse,
+  origin: string,
+  mutations: CookieMutation[]
+): void {
+  const secure = isHttpsOrigin(origin);
+  for (const m of mutations) {
+    res.cookies.set(m.name, m.value, {
+      httpOnly: true,
+      sameSite: 'lax',
+      path: '/',
+      secure,
+      maxAge: m.maxAge,
+    });
+  }
+}
+
+export function getGoogleOAuthConfig(
+  requestOrigin = 'http://localhost:3000'
+): GoogleOAuthConfig {
+  const clientId =
+    process.env.GOOGLE_CLIENT_ID?.trim() ||
+    process.env.GMAIL_CLIENT_ID?.trim() ||
+    '';
+  const clientSecret =
+    process.env.GOOGLE_CLIENT_SECRET?.trim() ||
+    process.env.GMAIL_CLIENT_SECRET?.trim() ||
+    '';
+  const redirectUri =
+    process.env.GOOGLE_REDIRECT_URI?.trim() ||
+    `${requestOrigin.replace(/\/$/, '')}/api/auth/google/callback`;
+
+  const missingEnvVars: string[] = [];
+  if (!clientId) missingEnvVars.push('GOOGLE_CLIENT_ID');
+  if (!clientSecret) missingEnvVars.push('GOOGLE_CLIENT_SECRET');
+
+  return {
+    clientId,
+    clientSecret,
+    redirectUri,
+    missingEnvVars,
+    oauthConfigured: Boolean(clientId && clientSecret),
+  };
+}
+
+export function buildFrontendRedirectUrl(
+  returnPath: string,
+  params: Record<string, string>,
+  requestOrigin = 'http://localhost:3000'
+): string {
+  const baseOrigin =
+    process.env.FRONTEND_URL?.trim()?.replace(/\/$/, '') ||
+    requestOrigin.replace(/\/$/, '');
+  const target = new URL(isValidSafeReturnPath(returnPath), baseOrigin);
+  for (const [key, value] of Object.entries(params)) {
+    if (value) target.searchParams.set(key, value);
+  }
+  return target.toString();
+}
+
+export interface ResolvedSessionContext {
+  workspaceKey: string;
+  auth: AuthSessionState;
+  gmailTokens: GmailOAuthTokens | null;
+}
+
+export function resolveRequestSession(req: Request): ResolvedSessionContext {
+  const origin = getRequestOrigin(req);
+  const cfg = getGoogleOAuthConfig(origin);
+  const cookies = parseRequestCookies(req);
+
+  const sessionPayload = verifySignedPayload<SignedSessionPayload>(
+    cookies[SESSION_COOKIE_NAME]
+  );
+  const validSession =
+    sessionPayload && sessionPayload.exp > Date.now() ? sessionPayload : null;
+
+  const headerUserId =
+    req.headers.get('x-tenant-user-id')?.trim() ||
+    req.headers.get('x-user-id')?.trim();
+  const headerTenantId = req.headers.get('x-tenant-id')?.trim();
+
+  const workspaceKey = validSession
+    ? validSession.workspaceKey
+    : headerTenantId || headerUserId
+      ? `tenant:${headerTenantId || 'default'}:${headerUserId || 'user'}`
+      : DEFAULT_WORKSPACE_KEY;
+
+  const cookieTokPayload = decryptTokenPayload(cookies[GMAIL_TOKEN_COOKIE_NAME]);
+  const cookieTokens =
+    cookieTokPayload && cookieTokPayload.workspaceKey === workspaceKey
+      ? cookieTokPayload.tokens
+      : null;
+
+  const storedTokens = getStoredGmailTokens(workspaceKey);
+  const gmailTokens = storedTokens ?? cookieTokens;
+
+  const legacyRefresh = process.env.GMAIL_REFRESH_TOKEN?.trim();
+  const hasToken = Boolean(
+    gmailTokens?.accessToken ||
+      gmailTokens?.refreshToken ||
+      (cfg.oauthConfigured && legacyRefresh)
+  );
+  const gmailConnected =
+    hasToken &&
+    (gmailTokens?.scope ? hasGmailComposeScope(gmailTokens.scope) : true);
+
+  const user: AuthSessionUser | null = validSession
+    ? {
+        ...validSession.user,
+        gmailConnected,
+        gmailScope: gmailTokens?.scope ?? validSession.user.gmailScope,
+      }
+    : null;
+
+  return {
+    workspaceKey,
+    gmailTokens,
+    auth: {
+      mode: validSession ? 'google' : 'demo',
+      authenticated: Boolean(validSession),
+      oauthConfigured: cfg.oauthConfigured,
+      gmailConnected,
+      user,
+      redirectUri: cfg.redirectUri,
+      missingEnvVars: cfg.missingEnvVars.length > 0 ? cfg.missingEnvVars : undefined,
+    },
+  };
+}
+
+export function createGoogleAuthStart(options: {
+  returnTo?: string;
+  includeGmail?: boolean;
+  flow?: 'signin' | 'gmail';
+  requestOrigin?: string;
+}): {
+  url: string;
+  state: string;
+  cookies: CookieMutation[];
+} {
+  const origin = options.requestOrigin || 'http://localhost:3000';
+  const cfg = getGoogleOAuthConfig(origin);
+  if (!cfg.oauthConfigured) {
+    throw new GmailApiError(
+      `Google OAuth is not configured (${cfg.missingEnvVars.join(
+        ', '
+      )} missing). Demo Mode remains active locally without login.`,
+      400
+    );
+  }
+
+  const state = randomBytes(24).toString('hex');
+  const safeReturnTo = isValidSafeReturnPath(options.returnTo);
+  const includeGmail = options.includeGmail ?? true;
+  const flow = options.flow ?? 'signin';
+
+  saveStoredGmailOAuthState(state, safeReturnTo, flow, includeGmail);
+
+  const stateToken = signPayload({
+    state,
+    returnTo: safeReturnTo,
+    flow,
+    includeGmail,
+    createdAt: Date.now(),
+  } satisfies SignedOAuthStatePayload);
+
+  const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+  url.searchParams.set('client_id', cfg.clientId);
+  url.searchParams.set('redirect_uri', cfg.redirectUri);
+  url.searchParams.set('response_type', 'code');
+  url.searchParams.set(
+    'scope',
+    includeGmail ? GOOGLE_SIGNIN_SCOPES : GOOGLE_IDENTITY_SCOPES
+  );
+  url.searchParams.set('access_type', 'offline');
+  url.searchParams.set('prompt', 'consent');
+  url.searchParams.set('include_granted_scopes', 'true');
+  url.searchParams.set('state', state);
+
+  return {
+    url: url.toString(),
+    state,
+    cookies: [
+      {
+        name: OAUTH_STATE_COOKIE_NAME,
+        value: stateToken,
+        maxAge: OAUTH_STATE_TTL_SECONDS,
+      },
+    ],
+  };
+}
+
+function decodeJwtPayload(jwt?: string): GoogleUserInfoResponse | null {
+  if (!jwt) return null;
+  const parts = jwt.split('.');
+  if (parts.length < 2 || !parts[1]) return null;
+  try {
+    return JSON.parse(
+      Buffer.from(parts[1], 'base64url').toString('utf8')
+    ) as GoogleUserInfoResponse;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchGoogleUserProfile(
+  accessToken: string,
+  idToken?: string
+): Promise<GoogleUserInfoResponse | null> {
+  try {
+    const res = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (res.ok) {
+      return (await res.json()) as GoogleUserInfoResponse;
+    }
+  } catch {
+    // fallback to id_token payload
+  }
+  return decodeJwtPayload(idToken);
+}
+
+export function buildSessionCookieMutation(
+  user: AuthSessionUser,
+  workspaceKey: string
+): CookieMutation {
+  const payload: SignedSessionPayload = {
+    user,
+    workspaceKey,
+    exp: Date.now() + SESSION_TTL_SECONDS * 1000,
+  };
+  return {
+    name: SESSION_COOKIE_NAME,
+    value: signPayload(payload),
+    maxAge: SESSION_TTL_SECONDS,
+  };
+}
+
+export function buildTokenCookieMutation(
+  workspaceKey: string,
+  tokens: GmailOAuthTokens
+): CookieMutation {
+  return {
+    name: GMAIL_TOKEN_COOKIE_NAME,
+    value: encryptTokenPayload({ workspaceKey, tokens }),
+    maxAge: SESSION_TTL_SECONDS,
+  };
+}
+
+export async function handleGoogleOAuthCallback(options: {
+  req: Request;
+  code?: string;
+  state?: string;
+  oauthError?: string;
+  requestOrigin?: string;
+  defaultFlow?: 'signin' | 'gmail';
+}): Promise<{
+  redirectUrl: string;
+  cookies: CookieMutation[];
+}> {
+  const origin = options.requestOrigin || getRequestOrigin(options.req);
+  const flowFallback = options.defaultFlow ?? 'signin';
+  const errKey = flowFallback === 'gmail' ? 'gmail' : 'auth';
+  const clearStateCookie: CookieMutation = {
+    name: OAUTH_STATE_COOKIE_NAME,
+    value: '',
+    maxAge: 0,
+  };
+
+  if (options.oauthError) {
+    return {
+      redirectUrl: buildFrontendRedirectUrl(
+        flowFallback === 'gmail' ? '/packets' : '/',
+        {
+          [errKey]: 'error',
+          reason:
+            options.oauthError === 'access_denied'
+              ? 'Google authorization was cancelled.'
+              : `Google OAuth error: ${options.oauthError}`,
+        },
+        origin
+      ),
+      cookies: [clearStateCookie],
+    };
+  }
+
+  if (!options.code || !options.state) {
+    return {
+      redirectUrl: buildFrontendRedirectUrl(
+        flowFallback === 'gmail' ? '/packets' : '/',
+        {
+          [errKey]: 'error',
+          reason: 'Missing OAuth authorization code or state.',
+        },
+        origin
+      ),
+      cookies: [clearStateCookie],
+    };
+  }
+
+  const cookies = parseRequestCookies(options.req);
+  const cookieState = verifySignedPayload<SignedOAuthStatePayload>(
+    cookies[OAUTH_STATE_COOKIE_NAME]
+  );
+  const storedState = consumeStoredGmailOAuthState(options.state);
+
+  const validCookieState =
+    cookieState &&
+    cookieState.state === options.state &&
+    Date.now() - cookieState.createdAt <= OAUTH_STATE_TTL_SECONDS * 1000
+      ? cookieState
+      : null;
+
+  const consumed = validCookieState
+    ? {
+        returnTo: validCookieState.returnTo,
+        flow: validCookieState.flow,
+      }
+    : storedState
+      ? {
+          returnTo: storedState.returnTo,
+          flow: storedState.flow,
+        }
+      : null;
+
+  if (!consumed) {
+    return {
+      redirectUrl: buildFrontendRedirectUrl(
+        flowFallback === 'gmail' ? '/packets' : '/',
+        {
+          [errKey]: 'error',
+          reason: 'Invalid or expired OAuth session. Please try signing in again.',
+        },
+        origin
+      ),
+      cookies: [clearStateCookie],
+    };
+  }
+
+  const activeErrKey = consumed.flow === 'gmail' ? 'gmail' : 'auth';
+  const cfg = getGoogleOAuthConfig(origin);
+  if (!cfg.oauthConfigured) {
+    return {
+      redirectUrl: buildFrontendRedirectUrl(
+        consumed.returnTo,
+        {
+          [activeErrKey]: 'error',
+          reason: 'Google OAuth credentials are missing on the server.',
+        },
+        origin
+      ),
+      cookies: [clearStateCookie],
+    };
+  }
+
+  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      code: options.code,
+      client_id: cfg.clientId,
+      client_secret: cfg.clientSecret,
+      redirect_uri: cfg.redirectUri,
+      grant_type: 'authorization_code',
+    }),
+  });
+
+  const tokenData = (await tokenRes.json().catch(() => ({}))) as GoogleTokenResponse;
+  if (!tokenRes.ok || !tokenData.access_token) {
+    return {
+      redirectUrl: buildFrontendRedirectUrl(
+        consumed.returnTo,
+        {
+          [activeErrKey]: 'error',
+          reason:
+            tokenData.error_description ||
+            tokenData.error ||
+            `Unable to exchange OAuth code (HTTP ${tokenRes.status}).`,
+        },
+        origin
+      ),
+      cookies: [clearStateCookie],
+    };
+  }
+
+  const userInfo = await fetchGoogleUserProfile(
+    tokenData.access_token,
+    tokenData.id_token
+  );
+  const scopeStr = tokenData.scope || GOOGLE_SIGNIN_SCOPES;
+  const gmailGranted = hasGmailComposeScope(scopeStr);
+
+  const currentSession = resolveRequestSession(options.req);
+  const sub = userInfo?.sub?.trim();
+  const email = userInfo?.email?.trim();
+  const workspaceKey = sub
+    ? `google:${sub}`
+    : email
+      ? `google:${email.toLowerCase()}`
+      : currentSession.workspaceKey;
+
+  const existingTokens = getStoredGmailTokens(workspaceKey);
+  const expiryDate =
+    typeof tokenData.expires_in === 'number'
+      ? Date.now() + tokenData.expires_in * 1000
+      : undefined;
+
+  const tokens: GmailOAuthTokens = {
+    accessToken: tokenData.access_token,
+    refreshToken: tokenData.refresh_token || existingTokens?.refreshToken,
+    expiryDate,
+    scope: scopeStr,
+    connectedAt: new Date().toISOString(),
+  };
+
+  saveStoredGmailTokens(tokens, workspaceKey);
+
+  const outCookies: CookieMutation[] = [clearStateCookie];
+  if (gmailGranted) {
+    outCookies.push(buildTokenCookieMutation(workspaceKey, tokens));
+  }
+
+  if (sub || email) {
+    const user: AuthSessionUser = {
+      id: workspaceKey,
+      provider: 'google',
+      email,
+      name:
+        userInfo?.name?.trim() ||
+        email?.split('@')[0] ||
+        'Google Account',
+      avatarUrl: userInfo?.picture?.trim() || undefined,
+      gmailConnected: gmailGranted,
+      gmailScope: scopeStr,
+      signedInAt: new Date().toISOString(),
+    };
+    outCookies.push(buildSessionCookieMutation(user, workspaceKey));
+  }
+
+  const successParams: Record<string, string> =
+    consumed.flow === 'gmail'
+      ? { gmail: 'connected' }
+      : { auth: 'signed_in' };
+
+  return {
+    redirectUrl: buildFrontendRedirectUrl(consumed.returnTo, successParams, origin),
+    cookies: outCookies,
+  };
+}
+
+export async function signOutGoogleSession(req: Request): Promise<{
+  signedOut: boolean;
+  cookies: CookieMutation[];
+}> {
+  const session = resolveRequestSession(req);
+  const revokeToken =
+    session.gmailTokens?.refreshToken || session.gmailTokens?.accessToken;
+  if (revokeToken) {
+    try {
+      await fetch('https://oauth2.googleapis.com/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token: revokeToken }),
+      });
+    } catch {
+      // best-effort token revocation
+    }
+  }
+  clearStoredGmailTokens(session.workspaceKey);
+
+  return {
+    signedOut: true,
+    cookies: [
+      { name: SESSION_COOKIE_NAME, value: '', maxAge: 0 },
+      { name: GMAIL_TOKEN_COOKIE_NAME, value: '', maxAge: 0 },
+      { name: OAUTH_STATE_COOKIE_NAME, value: '', maxAge: 0 },
+    ],
+  };
+}

@@ -1,4 +1,14 @@
 export const GMAIL_COMPOSE_SCOPE = 'https://www.googleapis.com/auth/gmail.compose';
+export const GOOGLE_IDENTITY_SCOPES = 'openid email profile';
+export const GOOGLE_SIGNIN_SCOPES = `${GOOGLE_IDENTITY_SCOPES} ${GMAIL_COMPOSE_SCOPE}`;
+
+export function hasGmailComposeScope(scope?: string): boolean {
+  if (!scope) return false;
+  return scope
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .includes(GMAIL_COMPOSE_SCOPE);
+}
 
 const BASE64_ALPHABET =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';

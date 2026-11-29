@@ -1,5 +1,6 @@
 import type { CandidateProfile, JobIntakeRequest } from '@jobcraft/shared';
 import { NextResponse } from 'next/server';
+import { resolveRequestSession } from '@/lib/server/auth';
 import { enforceEntitlement } from '@/lib/server/entitlements';
 import { processJobIntake } from '@/lib/server/jobs';
 
@@ -10,10 +11,11 @@ export async function POST(req: Request) {
   if (denied) return denied;
 
   try {
+    const { workspaceKey } = resolveRequestSession(req);
     const body = (await req.json()) as JobIntakeRequest & {
       profile?: CandidateProfile | null;
     };
-    const parsed = await processJobIntake(body);
+    const parsed = await processJobIntake(body, workspaceKey);
     return NextResponse.json(parsed);
   } catch (error) {
     return NextResponse.json(

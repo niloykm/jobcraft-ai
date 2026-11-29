@@ -1,4 +1,4 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Headers } from '@nestjs/common';
 import { resolveBrandConfig, type HealthResponse } from '@jobcraft/shared';
 import { getApiEntitlementMode } from '../common/entitlements';
 import { GmailService } from '../gmail/gmail.service';
@@ -8,9 +8,11 @@ export class HealthController {
   constructor(private readonly gmailService: GmailService) {}
 
   @Get()
-  getHealth(): HealthResponse {
+  getHealth(
+    @Headers() headers: Record<string, string | string[] | undefined>
+  ): HealthResponse {
     const brand = resolveBrandConfig(process.env);
-    const gmailStatus = this.gmailService.getStatus();
+    const gmailStatus = this.gmailService.getStatus(headers);
     return {
       status: 'ok',
       brandName: brand.productName,
@@ -24,6 +26,7 @@ export class HealthController {
       gmailConfigured: gmailStatus.connected,
       gmailOauthConfigured: gmailStatus.oauthConfigured,
       gmailConnected: gmailStatus.connected,
+      googleAuthConfigured: gmailStatus.oauthConfigured,
       timestamp: new Date().toISOString(),
     };
   }

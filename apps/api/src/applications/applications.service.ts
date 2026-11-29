@@ -6,22 +6,31 @@ import {
   buildAtsLatex,
   buildAtsMarkdown,
   buildAtsPlainText,
+  buildGroundingProofAndDiff,
+  buildInterviewPrepKit,
+  guardEducationClaims,
   isPlaceholderCompany,
   markdownToPlainText,
   normalizeInlinePunctuation,
+  normalizePacketStatus,
+  stripTrailingPlaceholderCompany,
   type ApplicationPacket,
   type AtsMatchBreakdown,
   type CandidateProfile,
   type CreateGmailDraftRequest,
   type CreateGmailDraftResponse,
   type GenerateApplicationRequest,
+  type InterviewPrepKit,
+  type InterviewQuestionItem,
+  type InterviewTalkingPoint,
   type ParsedJobPost,
   type PromptAnswer,
   type UpdateApplicationRequest,
   type VerifiedProject,
 } from '@jobcraft/shared';
+import type { CookieMutation } from '../auth/auth.service';
 import { GmailService } from '../gmail/gmail.service';
-import { StorageService } from '../storage/storage.service';
+import { DEFAULT_WORKSPACE_KEY, StorageService } from '../storage/storage.service';
 
 interface GeminiPacketPayload {
   tailoredSummary?: string;
@@ -31,6 +40,7 @@ interface GeminiPacketPayload {
   emailBody?: string;
   promptChecklist?: PromptAnswer[];
   groundingNotes?: string[];
+  interviewPrep?: InterviewPrepKit;
 }
 
 async function withTimeout<T>(
@@ -66,13 +76,17 @@ export class ApplicationsService {
     private readonly gmailService: GmailService
   ) {}
 
-  getAll(): ApplicationPacket[] {
-    return this.storage.getApplications();
+  getAll(workspaceKey = DEFAULT_WORKSPACE_KEY): ApplicationPacket[] {
+    return this.storage.getApplications(workspaceKey);
   }
 
-  update(id: string, dto: UpdateApplicationRequest): ApplicationPacket {
+  update(
+    id: string,
+    dto: UpdateApplicationRequest,
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): ApplicationPacket {
     const existing =
-      this.storage.getApplicationById(id) ??
+      this.storage.getApplicationById(id, workspaceKey) ??
       (dto.packet && dto.packet.id === id ? dto.packet : undefined);
     if (!existing) {
       throw new NotFoundException(`Application packet "${id}" was not found.`);
@@ -83,6 +97,14 @@ export class ApplicationsService {
       dto.tailoredMarkdown !== undefined
         ? markdownToPlainText(dto.tailoredMarkdown)
         : existing.tailoredPlainText;
+
+    const now = new Date().toISOString();
+    const nextStatus =
+      dto.status !== undefined
+        ? normalizePacketStatus(dto.status)
+        : existing.status;
+    const statusChanged =
+      dto.status !== undefined && nextStatus !== existing.status;
 
     const updated: ApplicationPacket = {
       ...existing,
@@ -96,28 +118,53 @@ export class ApplicationsService {
       shortPitch: dto.shortPitch ?? existing.shortPitch,
       emailSubject: dto.emailSubject ?? existing.emailSubject,
       emailBody: dto.emailBody ?? existing.emailBody,
-      updatedAt: new Date().toISOString(),
+      status: nextStatus ?? 'draft_ready',
+      statusUpdatedAt: statusChanged ? now : (existing.statusUpdatedAt ?? now),
+      followUpNotes:
+        dto.followUpNotes !== undefined
+          ? dto.followUpNotes
+          : existing.followUpNotes,
+      followUpDate:
+        dto.followUpDate !== undefined
+          ? dto.followUpDate.trim() || undefined
+          : existing.followUpDate,
+      lastGmailDraftUrl:
+        dto.lastGmailDraftUrl !== undefined
+          ? dto.lastGmailDraftUrl.trim() || undefined
+          : existing.lastGmailDraftUrl,
+      lastGmailDraftedAt:
+        dto.lastGmailDraftedAt !== undefined
+          ? dto.lastGmailDraftedAt.trim() || undefined
+          : existing.lastGmailDraftedAt,
+      updatedAt: now,
     };
 
-    return this.storage.saveApplication(updated);
+    return this.storage.saveApplication(updated, workspaceKey);
   }
 
   async createGmailDraft(
-    dto: CreateGmailDraftRequest
-  ): Promise<CreateGmailDraftResponse> {
-    return this.gmailService.createDraft(dto);
+    dto: CreateGmailDraftRequest,
+    headers: Record<string, string | string[] | undefined> = {}
+  ): Promise<CreateGmailDraftResponse & { cookies: CookieMutation[] }> {
+    return this.gmailService.createDraft(dto, headers);
   }
 
-  delete(id: string): { deleted: boolean; id: string } {
-    const removed = this.storage.deleteApplication(id);
+  delete(
+    id: string,
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): { deleted: boolean; id: string } {
+    const removed = this.storage.deleteApplication(id, workspaceKey);
     if (!removed) {
       throw new NotFoundException(`Application packet "${id}" was not found.`);
     }
     return { deleted: true, id };
   }
 
-  async generate(dto: GenerateApplicationRequest): Promise<ApplicationPacket> {
-    const profile = dto.profile ?? this.storage.getProfile();
+  async generate(
+    dto: GenerateApplicationRequest,
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): Promise<ApplicationPacket> {
+    const profile = dto.profile ?? this.storage.getProfile(workspaceKey);
     if (!profile) {
       throw new BadRequestException(
         'No candidate profile loaded yet. Please ingest your resume or GitHub profile first.'
@@ -125,7 +172,8 @@ export class ApplicationsService {
     }
 
     const job =
-      dto.job ?? (dto.jobId ? this.storage.getJobById(dto.jobId) : undefined);
+      dto.job ??
+      (dto.jobId ? this.storage.getJobById(dto.jobId, workspaceKey) : undefined);
     if (!job || !job.rawText?.trim()) {
       throw new BadRequestException(
         'No parsed job post found. Please parse a job description or post first.'
@@ -183,12 +231,40 @@ export class ApplicationsService {
       rankedProjects
     );
 
-    const tailoredSummary =
+    const formattingFixesApplied: string[] = [];
+    const rawSummary =
       aiPayload?.tailoredSummary?.trim() || fallback.tailoredSummary;
-    const coverLetter = aiPayload?.coverLetter?.trim() || fallback.coverLetter;
-    const shortPitch = aiPayload?.shortPitch?.trim() || fallback.shortPitch;
-    const emailSubject = aiPayload?.emailSubject?.trim() || fallback.emailSubject;
-    const emailBody = aiPayload?.emailBody?.trim() || fallback.emailBody;
+    const rawCoverLetter =
+      aiPayload?.coverLetter?.trim() || fallback.coverLetter;
+    const rawShortPitch = aiPayload?.shortPitch?.trim() || fallback.shortPitch;
+    const rawEmailBody = aiPayload?.emailBody?.trim() || fallback.emailBody;
+
+    const summaryGuard = guardEducationClaims(
+      normalizeInlinePunctuation(rawSummary),
+      profile.education
+    );
+    const coverGuard = guardEducationClaims(rawCoverLetter, profile.education);
+    const pitchGuard = guardEducationClaims(rawShortPitch, profile.education);
+    const emailGuard = guardEducationClaims(rawEmailBody, profile.education);
+
+    if (
+      summaryGuard.fixed ||
+      coverGuard.fixed ||
+      pitchGuard.fixed ||
+      emailGuard.fixed
+    ) {
+      formattingFixesApplied.push(
+        'Protected ongoing/in-progress degree wording against completed-degree claims.'
+      );
+    }
+
+    const tailoredSummary = stripTrailingPlaceholderCompany(summaryGuard.text);
+    const coverLetter = coverGuard.text;
+    const shortPitch = pitchGuard.text;
+    const emailSubject = normalizeInlinePunctuation(
+      aiPayload?.emailSubject?.trim() || fallback.emailSubject
+    );
+    const emailBody = emailGuard.text;
     const promptChecklist =
       aiPayload?.promptChecklist && aiPayload.promptChecklist.length > 0
         ? aiPayload.promptChecklist
@@ -208,6 +284,37 @@ export class ApplicationsService {
       rankedProjects,
       rankedSkills,
     };
+
+    const { groundingProof, diffSummary } = buildGroundingProofAndDiff({
+      profile,
+      job,
+      ats,
+      rankedProjects,
+      rankedSkills,
+      tailoredSummary,
+      formattingFixesApplied,
+    });
+
+    const deterministicInterview = buildInterviewPrepKit({
+      profile,
+      jobTitle: job.title,
+      company: job.company,
+      workMode: job.workMode,
+      ats,
+      rankedProjects,
+      responsibilities: job.responsibilities,
+    });
+
+    const interviewPrep: InterviewPrepKit = aiPayload?.interviewPrep
+      ? {
+          talkingPoints: aiPayload.interviewPrep.talkingPoints,
+          likelyQuestions: aiPayload.interviewPrep.likelyQuestions,
+          followUpAngles:
+            aiPayload.interviewPrep.followUpAngles.length > 0
+              ? aiPayload.interviewPrep.followUpAngles
+              : deterministicInterview.followUpAngles,
+        }
+      : deterministicInterview;
 
     const now = new Date().toISOString();
     const packet: ApplicationPacket = {
@@ -235,9 +342,14 @@ export class ApplicationsService {
       emailBody,
       promptChecklist,
       groundingNotes,
+      status: 'draft_ready',
+      statusUpdatedAt: now,
+      groundingProof,
+      diffSummary,
+      interviewPrep,
     };
 
-    return this.storage.saveApplication(packet);
+    return this.storage.saveApplication(packet, workspaceKey);
   }
 
   private buildCandidateCorpus(profile: CandidateProfile): string {
@@ -339,7 +451,12 @@ export class ApplicationsService {
       '  "emailSubject": "Clear concise email subject for applying",',
       '  "emailBody": "Ready-to-send concise application email referencing real matching work",',
       '  "promptChecklist": [{ "prompt": "string", "answer": "string" }],',
-      '  "groundingNotes": ["Short factual audit notes"]',
+      '  "groundingNotes": ["Short factual audit notes"],',
+      '  "interviewPrep": {',
+      '    "talkingPoints": [{ "topic": "string", "point": "string", "evidenceSource": "string" }],',
+      '    "likelyQuestions": [{ "question": "string", "focusArea": "string", "suggestedApproach": "string", "supportingEvidence": "string" }],',
+      '    "followUpAngles": ["string"]',
+      '  }',
       '}',
     ].join('\n');
 
@@ -376,6 +493,45 @@ export class ApplicationsService {
           }))
       : [];
 
+    const rawPrep = parsed.interviewPrep;
+    let interviewPrep: InterviewPrepKit | undefined;
+    if (rawPrep && typeof rawPrep === 'object') {
+      const talkingPoints: InterviewTalkingPoint[] = Array.isArray(rawPrep.talkingPoints)
+        ? rawPrep.talkingPoints
+            .filter(
+              (t): t is InterviewTalkingPoint =>
+                Boolean(t) &&
+                typeof t.topic === 'string' &&
+                typeof t.point === 'string' &&
+                typeof t.evidenceSource === 'string' &&
+                t.topic.trim().length > 0 &&
+                t.point.trim().length > 0
+            )
+            .slice(0, 4)
+        : [];
+      const likelyQuestions: InterviewQuestionItem[] = Array.isArray(rawPrep.likelyQuestions)
+        ? rawPrep.likelyQuestions
+            .filter(
+              (q): q is InterviewQuestionItem =>
+                Boolean(q) &&
+                typeof q.question === 'string' &&
+                typeof q.focusArea === 'string' &&
+                typeof q.suggestedApproach === 'string' &&
+                q.question.trim().length > 0 &&
+                q.suggestedApproach.trim().length > 0
+            )
+            .slice(0, 4)
+        : [];
+      const followUpAngles: string[] = Array.isArray(rawPrep.followUpAngles)
+        ? rawPrep.followUpAngles
+            .filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+            .slice(0, 3)
+        : [];
+      if (talkingPoints.length > 0 && likelyQuestions.length > 0) {
+        interviewPrep = { talkingPoints, likelyQuestions, followUpAngles };
+      }
+    }
+
     return {
       tailoredSummary:
         typeof parsed.tailoredSummary === 'string'
@@ -399,6 +555,7 @@ export class ApplicationsService {
             (s): s is string => typeof s === 'string' && s.trim().length > 0
           )
         : [],
+      interviewPrep,
     };
   }
 
@@ -414,12 +571,16 @@ export class ApplicationsService {
       .map((p) => `${p.name} (${p.technologies.slice(0, 3).join(', ') || 'Software'})`)
       .join(', ');
 
+    const safeCompanyName = isPlaceholderCompany(job.company) ? '' : job.company;
+
     const summaryParts: string[] = [];
     if (profile.summary) {
       summaryParts.push(profile.summary.replace(/\.+$/, '') + '.');
     } else {
       summaryParts.push(
-        `Software engineer targeting the ${job.title} role at ${job.company}.`
+        `Software engineer targeting the ${job.title} role${
+          safeCompanyName ? ` at ${safeCompanyName}` : ''
+        }.`
       );
     }
     if (topMatched.length > 0) {
@@ -435,7 +596,7 @@ export class ApplicationsService {
     const tailoredSummary = summaryParts.join(' ');
 
     const coverLetter = [
-      `Dear ${job.company} Hiring Team,`,
+      safeCompanyName ? `Dear ${safeCompanyName} Hiring Team,` : 'Dear Hiring Team,',
       '',
       `I am applying for the ${job.title} role${
         job.location && job.location !== 'Unspecified' ? ` (${job.location})` : ''
@@ -470,7 +631,9 @@ export class ApplicationsService {
       .join('\n');
 
     const shortPitch = [
-      `Hi ${job.company} team — I saw your ${job.title} opening and wanted to share my profile.`,
+      safeCompanyName
+        ? `Hi ${safeCompanyName} team — I saw your ${job.title} opening and wanted to share my profile.`
+        : `Hi team — I saw your ${job.title} opening and wanted to share my profile.`,
       topMatched.length > 0
         ? `I build with ${topMatched.join(', ')}${
             topProjects[0] ? ` (most recently in ${topProjects[0].name})` : ''
@@ -489,7 +652,7 @@ export class ApplicationsService {
 
     const emailSubject = `Application: ${job.title} — ${profile.fullName}`;
     const emailBody = [
-      `Hello ${job.company} Team,`,
+      safeCompanyName ? `Hello ${safeCompanyName} Team,` : 'Hello Hiring Team,',
       '',
       `Please find my tailored resume attached for the ${job.title} role.`,
       topMatched.length > 0

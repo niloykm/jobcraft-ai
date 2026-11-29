@@ -1,9 +1,11 @@
-import { Body, Controller, Delete, Get, Headers, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Res } from '@nestjs/common';
 import type {
   ApplicationPacket,
   CreateGmailDraftResponse,
 } from '@jobcraft/shared';
-import { assertApiEntitlement } from '../common/entitlements';
+import type { Response } from 'express';
+import { AuthService, readSessionFromHeaders } from '../auth/auth.service';
+import { assertApiEntitlement, assertCanGeneratePacket } from '../common/entitlements';
 import { ApplicationsService } from './applications.service';
 import { CreateGmailDraftDto } from './dto/create-gmail-draft.dto';
 import { GenerateApplicationDto } from './dto/generate-application.dto';
@@ -11,41 +13,65 @@ import { UpdateApplicationDto } from './dto/update-application.dto';
 
 @Controller('applications')
 export class ApplicationsController {
-  constructor(private readonly applicationsService: ApplicationsService) {}
+  constructor(
+    private readonly applicationsService: ApplicationsService,
+    private readonly authService: AuthService
+  ) {}
 
   @Post('generate')
   async generate(
     @Headers() headers: Record<string, string | string[] | undefined>,
     @Body() dto: GenerateApplicationDto
   ): Promise<ApplicationPacket> {
-    await assertApiEntitlement(headers, 'packet_generate');
-    return this.applicationsService.generate(dto);
+    const { workspaceKey } = readSessionFromHeaders(headers);
+    const currentPacketCount = this.applicationsService.getAll(workspaceKey).length;
+    await assertCanGeneratePacket(headers, {
+      currentPacketCount,
+      jobId: dto.jobId ?? dto.job?.id,
+    });
+    return this.applicationsService.generate(dto, workspaceKey);
   }
 
   @Post('gmail-draft')
   async createGmailDraft(
     @Headers() headers: Record<string, string | string[] | undefined>,
-    @Body() dto: CreateGmailDraftDto
+    @Body() dto: CreateGmailDraftDto,
+    @Res({ passthrough: true }) res: Response
   ): Promise<CreateGmailDraftResponse> {
     await assertApiEntitlement(headers, 'gmail_draft');
-    return this.applicationsService.createGmailDraft(dto);
+    const result = await this.applicationsService.createGmailDraft(dto, headers);
+    this.authService.applyCookies(res, result.cookies);
+    return {
+      draftId: result.draftId,
+      messageId: result.messageId,
+      gmailDraftUrl: result.gmailDraftUrl,
+    };
   }
 
   @Get()
-  getAll(): { applications: ApplicationPacket[] } {
-    return { applications: this.applicationsService.getAll() };
+  getAll(
+    @Headers() headers: Record<string, string | string[] | undefined>
+  ): { applications: ApplicationPacket[] } {
+    const { workspaceKey } = readSessionFromHeaders(headers);
+    return { applications: this.applicationsService.getAll(workspaceKey) };
   }
 
   @Patch(':id')
   update(
+    @Headers() headers: Record<string, string | string[] | undefined>,
     @Param('id') id: string,
     @Body() dto: UpdateApplicationDto
   ): ApplicationPacket {
-    return this.applicationsService.update(id, dto);
+    const { workspaceKey } = readSessionFromHeaders(headers);
+    return this.applicationsService.update(id, dto, workspaceKey);
   }
 
   @Delete(':id')
-  delete(@Param('id') id: string): { deleted: boolean; id: string } {
-    return this.applicationsService.delete(id);
+  delete(
+    @Headers() headers: Record<string, string | string[] | undefined>,
+    @Param('id') id: string
+  ): { deleted: boolean; id: string } {
+    const { workspaceKey } = readSessionFromHeaders(headers);
+    return this.applicationsService.delete(id, workspaceKey);
   }
 }
