@@ -8,6 +8,10 @@ import {
   buildDeterministicPortalAnswer,
   buildGroundingProofAndDiff,
   buildInterviewPrepKit,
+  detectEmploymentType,
+  detectRequiredYearsExperience,
+  detectSeniorityLevel,
+  extractSalaryInfo,
   guardEducationClaims,
   isPlaceholderCompany,
   normalizeInlinePunctuation,
@@ -610,6 +614,12 @@ export async function generateApplicationPacket(
     company: job.company,
     location: job.location,
     workMode: job.workMode,
+    employmentType:
+      job.employmentType ?? detectEmploymentType(job.title, job.rawText),
+    seniority: job.seniority ?? detectSeniorityLevel(job.title, job.rawText),
+    salary: job.salary ?? extractSalaryInfo(job.rawText).salary,
+    requiredYearsExperience:
+      job.requiredYearsExperience ?? detectRequiredYearsExperience(job.rawText),
     sourceUrl: job.sourceUrl,
     applicationEmail: job.applicationEmail,
     applicationLink: job.applicationLink,

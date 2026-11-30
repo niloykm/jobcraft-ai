@@ -109,6 +109,11 @@ function candidateToParsedJob(
     company: candidate.company,
     location: candidate.location,
     workMode: candidate.workMode,
+    employmentType: candidate.employmentType,
+    seniority: candidate.seniority,
+    roleFamilies: candidate.roleFamilies,
+    salary: candidate.salary,
+    requiredYearsExperience: candidate.requiredYearsExperience,
     requiredSkills: candidate.requiredSkills,
     niceToHaveSkills: candidate.niceToHaveSkills,
     responsibilities: candidate.responsibilities,
@@ -318,7 +323,15 @@ export function computeProfileScoreHash(
       .map((p) => `${p.name}:${p.technologies.slice(0, 6).join(',')}`),
     targetKeywords: preferences.targetKeywords,
     excludedKeywords: preferences.excludedKeywords,
+    excludedCompanies: preferences.excludedCompanies ?? [],
     workModes: preferences.workModes,
+    employmentTypes: preferences.employmentTypes ?? [],
+    locations: preferences.locations ?? [],
+    roleFamilies: preferences.roleFamilies ?? [],
+    techStacks: preferences.techStacks ?? [],
+    seniorityLevels: preferences.seniorityLevels ?? [],
+    minSalaryUsd: preferences.minSalaryUsd ?? null,
+    remoteBangladeshOnly: Boolean(preferences.remoteBangladeshOnly),
     threshold: preferences.minEligibilityThreshold,
   };
   return createHash('sha256')
@@ -693,6 +706,7 @@ export async function runRadarScan(
   const profileHash = computeProfileScoreHash(profile, preferences);
   const eligibleCandidatesForAi = evaluationBatch.filter(
     (item) =>
+      item.deterministic.score.criteriaPassed !== false &&
       item.deterministic.score.excludedHits.length === 0 &&
       item.deterministic.score.workModeMatched &&
       (item.deterministic.score.matchedSkills.length > 0 ||
@@ -735,7 +749,13 @@ export async function runRadarScan(
   );
 
   const now = new Date().toISOString();
-  const nextJobsMap = new Map<string, RadarJobRecord>(existingMap);
+  const nextJobsMap = new Map<string, RadarJobRecord>();
+  for (const [fp, existingJob] of existingMap.entries()) {
+    nextJobsMap.set(fp, {
+      ...existingJob,
+      isNewInLastScan: false,
+    });
+  }
   let newEligibleCount = 0;
 
   for (const item of evaluationBatch) {
@@ -756,6 +776,7 @@ export async function runRadarScan(
     } else if (
       aiOverride?.eligibilityScore !== undefined &&
       !hasZeroOverlap &&
+      deterministic.score.criteriaPassed !== false &&
       deterministic.score.excludedHits.length === 0
     ) {
       finalScoreVal = Math.max(
@@ -771,6 +792,7 @@ export async function runRadarScan(
     }
 
     const eligible =
+      deterministic.score.criteriaPassed !== false &&
       deterministic.score.excludedHits.length === 0 &&
       deterministic.score.workModeMatched &&
       finalScoreVal >= preferences.minEligibilityThreshold;
@@ -806,6 +828,14 @@ export async function runRadarScan(
     if (prev && prev.bucket === 'applied') {
       nextJobsMap.set(candidate.fingerprint, {
         ...prev,
+        employmentType: candidate.employmentType ?? prev.employmentType,
+        seniority: candidate.seniority ?? prev.seniority,
+        roleFamilies: candidate.roleFamilies ?? prev.roleFamilies,
+        requiredYearsExperience:
+          candidate.requiredYearsExperience ?? prev.requiredYearsExperience,
+        minSalaryUsd: candidate.minSalaryUsd ?? prev.minSalaryUsd,
+        visaSponsorship: candidate.visaSponsorship ?? prev.visaSponsorship,
+        isNewInLastScan: false,
         scannedAt: now,
         score,
       });
@@ -848,6 +878,13 @@ export async function runRadarScan(
       company: candidate.company,
       location: candidate.location,
       workMode: candidate.workMode,
+      employmentType: candidate.employmentType,
+      seniority: candidate.seniority,
+      roleFamilies: candidate.roleFamilies,
+      requiredYearsExperience: candidate.requiredYearsExperience,
+      minSalaryUsd: candidate.minSalaryUsd,
+      visaSponsorship: candidate.visaSponsorship,
+      isNewInLastScan: isBrandNewMatch,
       salary: candidate.salary,
       publishedAt: candidate.publishedAt,
       discoveredAt: prev?.discoveredAt ?? now,
@@ -1327,9 +1364,11 @@ export function updateRadarJobRecord(
   if (linkedPacket) {
     const packetStatus =
       nextBucket === 'applied'
-        ? updated.followUpStatus === 'follow_up_due'
-          ? 'follow_up_due'
-          : 'applied'
+        ? updated.followUpStatus === 'interviewing'
+          ? 'interview'
+          : updated.followUpStatus === 'follow_up_due'
+            ? 'follow_up_due'
+            : 'applied'
         : linkedPacket.status;
     saveStoredApplication(
       {

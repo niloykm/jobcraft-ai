@@ -64,6 +64,18 @@ export async function PATCH(
       shortPitch: dto.shortPitch ?? existing.shortPitch,
       emailSubject: dto.emailSubject ?? existing.emailSubject,
       emailBody: dto.emailBody ?? existing.emailBody,
+      promptChecklist: Array.isArray(dto.promptChecklist)
+        ? dto.promptChecklist
+            .filter(
+              (item) =>
+                item &&
+                typeof item.prompt === 'string' &&
+                typeof item.answer === 'string' &&
+                item.prompt.trim().length > 0 &&
+                item.answer.trim().length > 0
+            )
+            .slice(0, 20)
+        : existing.promptChecklist,
       status: nextStatus ?? 'draft_ready',
       statusUpdatedAt: statusChanged ? now : (existing.statusUpdatedAt ?? now),
       followUpNotes:
@@ -94,7 +106,9 @@ export async function PATCH(
   );
   if (linkedRadar) {
     const isApplied =
-      updated.status === 'applied' || updated.status === 'follow_up_due';
+      updated.status === 'applied' ||
+      updated.status === 'follow_up_due' ||
+      updated.status === 'interview';
     upsertStoredRadarJob(
       {
         ...linkedRadar,
@@ -106,9 +120,11 @@ export async function PATCH(
             : linkedRadar.actionStatus,
         appliedAt: isApplied ? (updated.appliedAt ?? now) : linkedRadar.appliedAt,
         followUpStatus:
-          updated.status === 'follow_up_due'
-            ? 'follow_up_due'
-            : linkedRadar.followUpStatus,
+          updated.status === 'interview'
+            ? 'interviewing'
+            : updated.status === 'follow_up_due'
+              ? 'follow_up_due'
+              : linkedRadar.followUpStatus,
         followUpDate: updated.followUpDate ?? linkedRadar.followUpDate,
         followUpNotes: updated.followUpNotes ?? linkedRadar.followUpNotes,
         resumeSnapshotMarkdown: updated.tailoredMarkdown,

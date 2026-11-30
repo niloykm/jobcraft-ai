@@ -1,5 +1,7 @@
 import {
   analyzeAtsAlignment,
+  detectRequiredYearsExperience,
+  estimateCandidateYearsExperience,
   extractBestApplicationEmail,
   extractSkillsFromText,
   normalizeInlinePunctuation,
@@ -9,7 +11,10 @@ import {
 import type {
   ApplicationPacket,
   CandidateProfile,
+  EmploymentType,
   ParsedJobPost,
+  RoleFamilyOption,
+  SeniorityLevel,
   WorkMode,
 } from './types';
 
@@ -34,6 +39,30 @@ export type RadarSourceType =
   | 'intake';
 
 export type RadarWorkModeOption = 'remote' | 'hybrid' | 'onsite';
+export type RadarEmploymentTypeOption = Exclude<EmploymentType, 'unspecified'>;
+export type RadarSeniorityOption = Exclude<SeniorityLevel, 'unspecified'>;
+export type RadarRoleFamilyOption = RoleFamilyOption;
+
+export interface RadarMultiSelectFilters {
+  workModes: RadarWorkModeOption[];
+  employmentTypes: RadarEmploymentTypeOption[];
+  locations: string[];
+  roleFamilies: RadarRoleFamilyOption[];
+  techStacks: string[];
+  seniorityLevels: RadarSeniorityOption[];
+  excludedKeywords: string[];
+  excludedCompanies: string[];
+  minSalaryUsd?: number | null;
+  remoteBangladeshOnly?: boolean;
+}
+
+export interface RadarFilterPreset extends RadarMultiSelectFilters {
+  id: string;
+  name: string;
+  targetKeywords?: string[];
+  minEligibilityThreshold?: number;
+  createdAt: string;
+}
 
 export type RadarDecisionBucket = 'applied' | 'eligible' | 'filtered';
 
@@ -55,7 +84,16 @@ export interface RadarPreferences {
   targetKeywords: string[];
   minEligibilityThreshold: number;
   workModes: RadarWorkModeOption[];
+  employmentTypes: RadarEmploymentTypeOption[];
+  locations: string[];
+  roleFamilies: RadarRoleFamilyOption[];
+  techStacks: string[];
+  seniorityLevels: RadarSeniorityOption[];
   excludedKeywords: string[];
+  excludedCompanies: string[];
+  minSalaryUsd?: number | null;
+  remoteBangladeshOnly?: boolean;
+  savedPresets: RadarFilterPreset[];
   maxAutoDraftsPerScan: number;
   autoGenerateKits: boolean;
   autoDraftGmail: boolean;
@@ -87,6 +125,12 @@ export interface RadarCandidateJob {
   company: string;
   location: string;
   workMode: WorkMode;
+  employmentType?: EmploymentType;
+  seniority?: SeniorityLevel;
+  roleFamilies?: RadarRoleFamilyOption[];
+  requiredYearsExperience?: number;
+  minSalaryUsd?: number;
+  visaSponsorship?: boolean;
   salary?: string;
   publishedAt?: string;
   sourceUrl?: string;
@@ -109,7 +153,12 @@ export interface RadarScoreDetails {
   missingNiceToHaveSkills: string[];
   matchedKeywords: string[];
   excludedHits: string[];
+  excludedCompanyHits?: string[];
   workModeMatched: boolean;
+  criteriaPassed?: boolean;
+  matchedFilters?: string[];
+  missedFilters?: string[];
+  experienceGapNote?: string;
   matchReasons: string[];
   filterReasons: string[];
 }
@@ -124,6 +173,13 @@ export interface RadarJobRecord {
   company: string;
   location: string;
   workMode: WorkMode;
+  employmentType?: EmploymentType;
+  seniority?: SeniorityLevel;
+  roleFamilies?: RadarRoleFamilyOption[];
+  requiredYearsExperience?: number;
+  minSalaryUsd?: number;
+  visaSponsorship?: boolean;
+  isNewInLastScan?: boolean;
   salary?: string;
   publishedAt?: string;
   discoveredAt: string;
@@ -265,11 +321,159 @@ export const RADAR_FOLLOW_UP_LABELS: Record<RadarFollowUpStatus, string> = {
   closed: 'Closed',
 };
 
+export const RADAR_WORK_MODE_OPTIONS: RadarWorkModeOption[] = [
+  'remote',
+  'hybrid',
+  'onsite',
+];
+
+export const RADAR_EMPLOYMENT_TYPE_OPTIONS: RadarEmploymentTypeOption[] = [
+  'full_time',
+  'contract',
+  'part_time',
+  'freelance',
+  'internship',
+];
+
+export const RADAR_EMPLOYMENT_TYPE_LABELS: Record<EmploymentType, string> = {
+  full_time: 'Full-Time',
+  contract: 'Contract',
+  part_time: 'Part-Time',
+  freelance: 'Freelance',
+  internship: 'Internship',
+  unspecified: 'Unspecified',
+};
+
+export const RADAR_SENIORITY_OPTIONS: RadarSeniorityOption[] = [
+  'junior',
+  'mid',
+  'senior',
+  'lead',
+];
+
+export const RADAR_SENIORITY_LABELS: Record<SeniorityLevel, string> = {
+  junior: 'Junior',
+  mid: 'Mid',
+  senior: 'Senior',
+  lead: 'Lead',
+  unspecified: 'Unspecified',
+};
+
+export const RADAR_ROLE_FAMILY_OPTIONS: RadarRoleFamilyOption[] = [
+  'full_stack',
+  'frontend',
+  'backend',
+  'ai_automation',
+];
+
+export const RADAR_ROLE_FAMILY_LABELS: Record<RadarRoleFamilyOption, string> = {
+  full_stack: 'Full-Stack',
+  frontend: 'Frontend',
+  backend: 'Backend',
+  ai_automation: 'AI / Automation',
+};
+
+export const RADAR_LOCATION_PRESET_TAGS = [
+  'Bangladesh',
+  'Dhaka',
+  'Worldwide / Remote',
+  'APAC / UTC+0 to UTC+8',
+  'Europe',
+  'North America',
+] as const;
+
+export const RADAR_STACK_PRESET_TAGS = [
+  'Next.js',
+  'NestJS',
+  'React',
+  'TypeScript',
+  'Node.js',
+  'PostgreSQL',
+  'MongoDB',
+  'Docker',
+  'Tailwind CSS',
+  'Prisma',
+  'REST API',
+  'GraphQL',
+  'AWS',
+  'Python',
+] as const;
+
+export const EMPTY_RADAR_CLIENT_FILTERS: RadarMultiSelectFilters = {
+  workModes: [],
+  employmentTypes: [],
+  locations: [],
+  roleFamilies: [],
+  techStacks: [],
+  seniorityLevels: [],
+  excludedKeywords: [],
+  excludedCompanies: [],
+  minSalaryUsd: null,
+  remoteBangladeshOnly: false,
+};
+
+export const STARTER_RADAR_PRESETS: RadarFilterPreset[] = [
+  {
+    id: 'starter-remote-fullstack',
+    name: 'Remote Full-Stack Next.js / NestJS (Full-Time or Contract)',
+    workModes: ['remote'],
+    employmentTypes: ['full_time', 'contract'],
+    locations: ['Worldwide / Remote'],
+    roleFamilies: ['full_stack'],
+    techStacks: ['Next.js', 'NestJS', 'TypeScript', 'PostgreSQL'],
+    seniorityLevels: ['mid', 'senior'],
+    excludedKeywords: [],
+    excludedCompanies: [],
+    minSalaryUsd: null,
+    remoteBangladeshOnly: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'starter-bangladesh-hybrid-remote',
+    name: 'Bangladesh / Dhaka — Remote & Hybrid Full-Stack',
+    workModes: ['remote', 'hybrid'],
+    employmentTypes: ['full_time', 'contract', 'freelance'],
+    locations: ['Bangladesh', 'Dhaka'],
+    roleFamilies: ['full_stack', 'frontend', 'backend'],
+    techStacks: ['React', 'Next.js', 'TypeScript', 'Node.js'],
+    seniorityLevels: [],
+    excludedKeywords: [],
+    excludedCompanies: [],
+    minSalaryUsd: null,
+    remoteBangladeshOnly: false,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'starter-backend-ai',
+    name: 'TypeScript Backend & AI Automation (Remote)',
+    workModes: ['remote'],
+    employmentTypes: ['full_time', 'contract'],
+    locations: [],
+    roleFamilies: ['backend', 'ai_automation'],
+    techStacks: ['NestJS', 'Node.js', 'PostgreSQL', 'Docker'],
+    seniorityLevels: ['mid', 'senior'],
+    excludedKeywords: [],
+    excludedCompanies: [],
+    minSalaryUsd: null,
+    remoteBangladeshOnly: false,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+];
+
 export const DEFAULT_RADAR_PREFERENCES: RadarPreferences = {
   targetKeywords: ['Full-Stack', 'Next.js', 'NestJS', 'React', 'TypeScript'],
   minEligibilityThreshold: 75,
   workModes: ['remote', 'hybrid', 'onsite'],
+  employmentTypes: [],
+  locations: [],
+  roleFamilies: [],
+  techStacks: [],
+  seniorityLevels: [],
   excludedKeywords: [],
+  excludedCompanies: [],
+  minSalaryUsd: null,
+  remoteBangladeshOnly: false,
+  savedPresets: [],
   maxAutoDraftsPerScan: 5,
   autoGenerateKits: true,
   autoDraftGmail: true,
@@ -309,6 +513,110 @@ function dedupeStringList(values: unknown, maxLen: number): string[] {
   return out;
 }
 
+function sanitizeWorkModes(
+  values: unknown,
+  fallback: RadarWorkModeOption[]
+): RadarWorkModeOption[] {
+  if (!Array.isArray(values)) return [...fallback];
+  const filtered = values.filter(
+    (m): m is RadarWorkModeOption =>
+      m === 'remote' || m === 'hybrid' || m === 'onsite'
+  );
+  return filtered.length > 0 ? Array.from(new Set(filtered)) : [...fallback];
+}
+
+function sanitizeEmploymentTypes(values: unknown): RadarEmploymentTypeOption[] {
+  if (!Array.isArray(values)) return [];
+  return Array.from(
+    new Set(
+      values.filter((v): v is RadarEmploymentTypeOption =>
+        RADAR_EMPLOYMENT_TYPE_OPTIONS.includes(v as RadarEmploymentTypeOption)
+      )
+    )
+  );
+}
+
+function sanitizeSeniorityLevels(values: unknown): RadarSeniorityOption[] {
+  if (!Array.isArray(values)) return [];
+  return Array.from(
+    new Set(
+      values.filter((v): v is RadarSeniorityOption =>
+        RADAR_SENIORITY_OPTIONS.includes(v as RadarSeniorityOption)
+      )
+    )
+  );
+}
+
+function sanitizeRoleFamilies(values: unknown): RadarRoleFamilyOption[] {
+  if (!Array.isArray(values)) return [];
+  return Array.from(
+    new Set(
+      values.filter((v): v is RadarRoleFamilyOption =>
+        RADAR_ROLE_FAMILY_OPTIONS.includes(v as RadarRoleFamilyOption)
+      )
+    )
+  );
+}
+
+function sanitizeMinSalary(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return Math.max(1000, Math.min(1_000_000, Math.round(num)));
+}
+
+function sanitizePresets(values: unknown): RadarFilterPreset[] {
+  if (!Array.isArray(values)) return [];
+  const out: RadarFilterPreset[] = [];
+  const seen = new Set<string>();
+  for (const raw of values) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Partial<RadarFilterPreset>;
+    const name = typeof item.name === 'string' ? item.name.trim().slice(0, 80) : '';
+    const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 64) : '';
+    if (!name || !id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      name,
+      workModes: Array.isArray(item.workModes)
+        ? Array.from(
+            new Set(
+              item.workModes.filter(
+                (m): m is RadarWorkModeOption =>
+                  m === 'remote' || m === 'hybrid' || m === 'onsite'
+              )
+            )
+          )
+        : [],
+      employmentTypes: sanitizeEmploymentTypes(item.employmentTypes),
+      locations: dedupeStringList(item.locations, 15),
+      roleFamilies: sanitizeRoleFamilies(item.roleFamilies),
+      techStacks: dedupeStringList(item.techStacks, 20),
+      seniorityLevels: sanitizeSeniorityLevels(item.seniorityLevels),
+      excludedKeywords: dedupeStringList(item.excludedKeywords, 25),
+      excludedCompanies: dedupeStringList(item.excludedCompanies, 20),
+      minSalaryUsd: sanitizeMinSalary(item.minSalaryUsd),
+      remoteBangladeshOnly: Boolean(item.remoteBangladeshOnly),
+      targetKeywords:
+        item.targetKeywords !== undefined
+          ? dedupeStringList(item.targetKeywords, 20)
+          : undefined,
+      minEligibilityThreshold:
+        typeof item.minEligibilityThreshold === 'number' &&
+        Number.isFinite(item.minEligibilityThreshold)
+          ? Math.max(30, Math.min(95, Math.round(item.minEligibilityThreshold)))
+          : undefined,
+      createdAt:
+        typeof item.createdAt === 'string' && item.createdAt.trim()
+          ? item.createdAt
+          : new Date().toISOString(),
+    });
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
 function sanitizeBoardSlugs(values: unknown, fallback: string[]): string[] {
   if (!Array.isArray(values)) return fallback;
   const out: string[] = [];
@@ -339,14 +647,7 @@ export function normalizeRadarPreferences(
     ? Math.max(1, Math.min(5, Math.round(maxAutoRaw)))
     : base.maxAutoDraftsPerScan;
 
-  const workModesRaw = Array.isArray(input?.workModes)
-    ? input.workModes.filter(
-        (m): m is RadarWorkModeOption =>
-          m === 'remote' || m === 'hybrid' || m === 'onsite'
-      )
-    : base.workModes;
-  const workModes: RadarWorkModeOption[] =
-    workModesRaw.length > 0 ? Array.from(new Set(workModesRaw)) : [...base.workModes];
+  const workModes = sanitizeWorkModes(input?.workModes, base.workModes);
 
   const intervalRaw = Number(input?.scheduledScanIntervalMinutes);
   const scheduledScanIntervalMinutes = VALID_INTERVALS.includes(
@@ -379,7 +680,43 @@ export function normalizeRadarPreferences(
     targetKeywords,
     minEligibilityThreshold,
     workModes,
+    employmentTypes:
+      input?.employmentTypes !== undefined
+        ? sanitizeEmploymentTypes(input.employmentTypes)
+        : [...base.employmentTypes],
+    locations:
+      input?.locations !== undefined
+        ? dedupeStringList(input.locations, 15)
+        : [...base.locations],
+    roleFamilies:
+      input?.roleFamilies !== undefined
+        ? sanitizeRoleFamilies(input.roleFamilies)
+        : [...base.roleFamilies],
+    techStacks:
+      input?.techStacks !== undefined
+        ? dedupeStringList(input.techStacks, 20)
+        : [...base.techStacks],
+    seniorityLevels:
+      input?.seniorityLevels !== undefined
+        ? sanitizeSeniorityLevels(input.seniorityLevels)
+        : [...base.seniorityLevels],
     excludedKeywords,
+    excludedCompanies:
+      input?.excludedCompanies !== undefined
+        ? dedupeStringList(input.excludedCompanies, 20)
+        : [...base.excludedCompanies],
+    minSalaryUsd:
+      input?.minSalaryUsd !== undefined
+        ? sanitizeMinSalary(input.minSalaryUsd)
+        : base.minSalaryUsd,
+    remoteBangladeshOnly:
+      typeof input?.remoteBangladeshOnly === 'boolean'
+        ? input.remoteBangladeshOnly
+        : base.remoteBangladeshOnly,
+    savedPresets:
+      input?.savedPresets !== undefined
+        ? sanitizePresets(input.savedPresets)
+        : [...base.savedPresets],
     maxAutoDraftsPerScan,
     autoGenerateKits:
       typeof input?.autoGenerateKits === 'boolean'
@@ -469,6 +806,214 @@ export function detectWorkMode(
   }
   if (explicitRemote === false) return 'onsite';
   return 'unspecified';
+}
+
+export function detectEmploymentType(
+  title: string,
+  bodyText: string,
+  explicitType?: string
+): EmploymentType {
+  const combined = `${explicitType || ''} ${title} ${bodyText.slice(0, 1200)}`.toLowerCase();
+  if (/\bintern(?:ship)?\b|\btrainee\b/i.test(combined)) return 'internship';
+  if (/\bfreelance\b|\bfreelancer\b/i.test(combined)) return 'freelance';
+  if (/\bcontract(?:or)?\b|\bfixed[\s-]?term\b|\bconsulting\b|\bproject[\s-]?based\b/i.test(combined)) {
+    return 'contract';
+  }
+  if (/\bpart[\s-]?time\b|\b20\s*hrs?\b|\bhalf[\s-]?time\b/i.test(combined)) {
+    return 'part_time';
+  }
+  if (/\bfull[\s-]?time\b|\bpermanent\b|\bregular\b|\bfte\b/i.test(combined)) {
+    return 'full_time';
+  }
+  return 'unspecified';
+}
+
+export function detectSeniorityLevel(
+  title: string,
+  bodyText: string
+): SeniorityLevel {
+  const titleLower = title.toLowerCase();
+  if (/\b(?:lead|principal|staff|architect|head of|engineering manager)\b/i.test(titleLower)) {
+    return 'lead';
+  }
+  if (/\b(?:senior|sr\.?|iii)\b/i.test(titleLower)) {
+    return 'senior';
+  }
+  if (/\b(?:junior|jr\.?|entry[\s-]?level|associate|intern(?:ship)?|graduate)\b/i.test(titleLower)) {
+    return 'junior';
+  }
+  if (/\b(?:mid[\s-]?level|intermediate|ii)\b/i.test(titleLower)) {
+    return 'mid';
+  }
+
+  const head = bodyText.slice(0, 1200);
+  if (/\b(?:lead|principal|staff)\s+(?:engineer|developer|architect)\b/i.test(head)) {
+    return 'lead';
+  }
+  const years = detectRequiredYearsExperience(head);
+  if (years !== undefined) {
+    if (years >= 7) return 'lead';
+    if (years >= 5) return 'senior';
+    if (years >= 2) return 'mid';
+    return 'junior';
+  }
+  if (/\b(?:senior|5\+\s*years)\b/i.test(head)) return 'senior';
+  if (/\b(?:mid[\s-]?level|2\+\s*years|3\+\s*years)\b/i.test(head)) return 'mid';
+  if (/\b(?:junior|entry[\s-]?level|0-2\s*years)\b/i.test(head)) return 'junior';
+  return 'unspecified';
+}
+
+export function detectRoleFamilies(
+  title: string,
+  bodyText: string,
+  skills: string[] = []
+): RadarRoleFamilyOption[] {
+  const head = `${title} ${bodyText.slice(0, 1400)} ${skills.join(' ')}`.toLowerCase();
+  const families = new Set<RadarRoleFamilyOption>();
+
+  if (/\bfull[\s-]?stack\b|\bproduct\s+engineer\b/i.test(head)) {
+    families.add('full_stack');
+  }
+  if (/\bfront[\s-]?end\b|\bui\s+engineer\b|\breact\b|\bnext\.?js\b|\bvue\b|\bangular\b/i.test(head)) {
+    families.add('frontend');
+  }
+  if (/\bback[\s-]?end\b|\bserver[\s-]?side\b|\bnest\.?js\b|\bnode\.?js\b|\bapi\s+engineer\b|\bpostgresql\b|\bmicroservices\b/i.test(head)) {
+    families.add('backend');
+  }
+  if (/\b(?:ai|llm|machine\s+learning|generative\s+ai|automation|agentic|gemini|openai|rag|langchain|pytorch|tensorflow)\b/i.test(head)) {
+    families.add('ai_automation');
+  }
+
+  if (
+    !families.has('full_stack') &&
+    families.has('frontend') &&
+    families.has('backend')
+  ) {
+    families.add('full_stack');
+  }
+
+  return Array.from(families);
+}
+
+export function extractSalaryInfo(
+  text: string,
+  explicitSalary?: string
+): { salary?: string; minSalaryUsd?: number } {
+  const source = `${explicitSalary || ''}\n${text.slice(0, 2000)}`;
+  const currencyMatch = source.match(
+    /(?:\$|USD\s*|US\$\s*|€|EUR\s*|£|GBP\s*)(\d{2,3}(?:,\d{3})+|\d{2,3}\s*[kK])(?:\s*(?:-|–|to)\s*(?:\$|USD\s*|US\$\s*|€|EUR\s*|£|GBP\s*)?(\d{2,3}(?:,\d{3})+|\d{2,3}\s*[kK]))?(?:\s*\/?\s*(?:hr|hour|yr|year|annum|mo|month))?/i
+  );
+
+  let minSalaryUsd: number | undefined;
+  let salary = explicitSalary?.trim() || undefined;
+
+  if (currencyMatch?.[1]) {
+    if (!salary) {
+      salary = currencyMatch[0].trim();
+    }
+    const rawNum = currencyMatch[1].replace(/,/g, '').trim();
+    const isK = /k$/i.test(rawNum);
+    const parsed = Number(rawNum.replace(/[kK]$/, ''));
+    if (Number.isFinite(parsed) && parsed > 0) {
+      let annualized = isK ? parsed * 1000 : parsed;
+      const whole = currencyMatch[0].toLowerCase();
+      if (/\/?\s*(?:hr|hour)\b/.test(whole) && annualized < 500) {
+        annualized = Math.round(annualized * 2000);
+      } else if (/\/?\s*(?:mo|month)\b/.test(whole) && annualized < 30000) {
+        annualized = Math.round(annualized * 12);
+      } else if (annualized < 1000 && annualized >= 20) {
+        annualized = annualized * 1000;
+      }
+      if (annualized >= 1000) {
+        minSalaryUsd = Math.round(annualized);
+      }
+    }
+  }
+
+  return { salary, minSalaryUsd };
+}
+
+export function detectVisaSponsorship(text: string): boolean {
+  return /\b(?:visa\s+sponsorship|sponsor(?:s|ing)?\s+visa|relocation\s+(?:support|assistance|package))\b/i.test(
+    text
+  );
+}
+
+const RESTRICTED_NON_BD_LOCATION_RE =
+  /\b(?:us[\s-]?only|usa[\s-]?only|u\.s\.[\s-]?only|united\s+states[\s-]?only|canada[\s-]?only|uk[\s-]?only|eu[\s-]?only|europe[\s-]?only|americas[\s-]?only|north\s+america[\s-]?only|australia[\s-]?only|must\s+(?:be\s+)?(?:located|reside|based|authorized\s+to\s+work)\s+in\s+(?:the\s+)?(?:us|usa|united\s+states|uk|eu|europe|canada|australia))\b/i;
+
+export function isJobRemoteBangladeshCompatible(
+  location: string,
+  workMode: WorkMode,
+  rawText: string
+): boolean {
+  const head = `${location}\n${rawText.slice(0, 1500)}`;
+  if (/\b(?:bangladesh|dhaka)\b/i.test(head)) return true;
+  if (workMode !== 'remote') return false;
+  if (RESTRICTED_NON_BD_LOCATION_RE.test(head)) return false;
+
+  const locLower = location.toLowerCase();
+  if (
+    /\b(?:worldwide|global|anywhere|international|apac|asia|south\s*asia|remote\s*\(remote\)|^remote$)\b/i.test(
+      locLower
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\b(?:usa|united\s+states|us\b|canada|uk\b|united\s+kingdom|germany|france|europe|eu\b|latam|americas|australia)\b/i.test(
+      locLower
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function matchesLocationTag(
+  job: { location: string; workMode: WorkMode; rawText: string },
+  tag: string
+): boolean {
+  const cleanTag = tag.trim().toLowerCase();
+  if (!cleanTag) return true;
+  const hay = `${job.location}\n${job.rawText.slice(0, 1500)}`;
+  const hayLower = hay.toLowerCase();
+
+  if (cleanTag === 'dhaka') {
+    return /\bdhaka\b/i.test(hayLower);
+  }
+  if (cleanTag === 'bangladesh') {
+    return /\b(?:bangladesh|dhaka)\b/i.test(hayLower);
+  }
+  if (cleanTag === 'worldwide / remote' || cleanTag === 'worldwide') {
+    if (job.workMode !== 'remote') return false;
+    if (RESTRICTED_NON_BD_LOCATION_RE.test(hay)) return false;
+    return /\b(?:worldwide|global|anywhere|international|remote)\b/i.test(
+      job.location
+    );
+  }
+  if (cleanTag.startsWith('apac')) {
+    return (
+      /\b(?:apac|asia|south\s*asia|southeast\s*asia|bangladesh|dhaka|india|bengaluru|singapore|malaysia|indonesia|vietnam|japan|utc\s*\+|gmt\s*\+|ist|bst|sgt)\b/i.test(
+        hayLower
+      ) ||
+      (job.workMode === 'remote' &&
+        /\b(?:worldwide|global|anywhere)\b/i.test(job.location.toLowerCase()))
+    );
+  }
+  if (cleanTag === 'europe') {
+    return /\b(?:europe|emea|eu\b|uk\b|united\s+kingdom|london|germany|berlin|munich|france|paris|netherlands|amsterdam|spain|poland|ireland|sweden|cet|cest)\b/i.test(
+      hayLower
+    );
+  }
+  if (cleanTag === 'north america') {
+    return /\b(?:north\s+america|usa|u\.s\.|united\s+states|us[\s-]only|canada|toronto|vancouver|new\s+york|san\s+francisco|austin|seattle|americas|est|pst|cst|mst)\b/i.test(
+      hayLower
+    );
+  }
+
+  const escaped = cleanTag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'i').test(hay);
 }
 
 function toIsoDate(raw: unknown): string | undefined {
@@ -606,6 +1151,9 @@ export function parseRemotiveJobs(
       extractSkillsAndResponsibilities(rawText, tags);
     const externalId =
       row.id !== undefined && row.id !== null ? String(row.id) : url;
+    const workMode = detectWorkMode(location, rawText, true);
+    const salaryInfo = extractSalaryInfo(rawText, salary);
+    const explicitType = typeof row.job_type === 'string' ? row.job_type : undefined;
 
     out.push({
       fingerprint: buildRadarFingerprint('remotive', externalId, title, company || 'Hiring Team', url),
@@ -615,8 +1163,14 @@ export function parseRemotiveJobs(
       title,
       company: company || 'Hiring Team',
       location,
-      workMode: detectWorkMode(location, rawText, true),
-      salary,
+      workMode,
+      employmentType: detectEmploymentType(title, rawText, explicitType),
+      seniority: detectSeniorityLevel(title, rawText),
+      roleFamilies: detectRoleFamilies(title, rawText, [...requiredSkills, ...niceToHaveSkills]),
+      requiredYearsExperience: detectRequiredYearsExperience(rawText),
+      minSalaryUsd: salaryInfo.minSalaryUsd,
+      visaSponsorship: detectVisaSponsorship(rawText),
+      salary: salaryInfo.salary,
       publishedAt: toIsoDate(row.publication_date),
       sourceUrl: url,
       applicationLink: url,
@@ -675,6 +1229,15 @@ export function parseArbeitnowJobs(
     const { requiredSkills, niceToHaveSkills, responsibilities } =
       extractSkillsAndResponsibilities(rawText, tags);
     const externalId = typeof row.slug === 'string' ? row.slug : url;
+    const workMode = detectWorkMode(
+      location,
+      rawText,
+      typeof row.remote === 'boolean' ? row.remote : undefined
+    );
+    const jobTypesStr = Array.isArray(row.job_types)
+      ? row.job_types.filter((t): t is string => typeof t === 'string').join(' ')
+      : undefined;
+    const salaryInfo = extractSalaryInfo(rawText);
 
     out.push({
       fingerprint: buildRadarFingerprint('arbeitnow', externalId, title, company || 'Hiring Team', url),
@@ -684,11 +1247,14 @@ export function parseArbeitnowJobs(
       title,
       company: company || 'Hiring Team',
       location,
-      workMode: detectWorkMode(
-        location,
-        rawText,
-        typeof row.remote === 'boolean' ? row.remote : undefined
-      ),
+      workMode,
+      employmentType: detectEmploymentType(title, rawText, jobTypesStr),
+      seniority: detectSeniorityLevel(title, rawText),
+      roleFamilies: detectRoleFamilies(title, rawText, [...requiredSkills, ...niceToHaveSkills]),
+      requiredYearsExperience: detectRequiredYearsExperience(rawText),
+      minSalaryUsd: salaryInfo.minSalaryUsd,
+      visaSponsorship: detectVisaSponsorship(rawText),
+      salary: salaryInfo.salary,
       publishedAt: toIsoDate(row.created_at),
       sourceUrl: url,
       applicationLink: url,
@@ -770,6 +1336,15 @@ export function parseHimalayasJobs(
     const sourceUrl =
       guid && /^https?:\/\//i.test(guid) ? guid : applyLink;
     const externalId = guid || applyLink;
+    const workMode = detectWorkMode(location, rawText, true);
+    const empTypeStr =
+      typeof row.employmentType === 'string' ? row.employmentType : undefined;
+    const seniorityHint = Array.isArray(row.seniority)
+      ? row.seniority.filter((s): s is string => typeof s === 'string').join(' ')
+      : typeof row.seniority === 'string'
+        ? row.seniority
+        : '';
+    const salaryInfo = extractSalaryInfo(rawText, salary);
 
     out.push({
       fingerprint: buildRadarFingerprint('himalayas', externalId, title, company || 'Hiring Team', sourceUrl),
@@ -779,8 +1354,14 @@ export function parseHimalayasJobs(
       title,
       company: company || 'Hiring Team',
       location,
-      workMode: detectWorkMode(location, rawText, true),
-      salary,
+      workMode,
+      employmentType: detectEmploymentType(title, rawText, empTypeStr),
+      seniority: detectSeniorityLevel(`${title} ${seniorityHint}`, rawText),
+      roleFamilies: detectRoleFamilies(title, rawText, [...requiredSkills, ...niceToHaveSkills]),
+      requiredYearsExperience: detectRequiredYearsExperience(rawText),
+      minSalaryUsd: minSal && minSal >= 1000 ? Math.round(minSal) : salaryInfo.minSalaryUsd,
+      visaSponsorship: detectVisaSponsorship(rawText),
+      salary: salary ?? salaryInfo.salary,
       publishedAt: toIsoDate(row.pubDate),
       sourceUrl,
       applicationLink: applyLink || sourceUrl,
@@ -848,6 +1429,7 @@ export function parseGreenhouseJobs(
       extractSkillsAndResponsibilities(rawText);
     const externalId =
       row.id !== undefined && row.id !== null ? `${boardSlug}-${row.id}` : url;
+    const salaryInfo = extractSalaryInfo(rawText);
 
     out.push({
       fingerprint: buildRadarFingerprint('greenhouse', externalId, title, company, url),
@@ -858,6 +1440,13 @@ export function parseGreenhouseJobs(
       company,
       location,
       workMode: detectWorkMode(location, rawText),
+      employmentType: detectEmploymentType(title, rawText),
+      seniority: detectSeniorityLevel(title, rawText),
+      roleFamilies: detectRoleFamilies(title, rawText, [...requiredSkills, ...niceToHaveSkills]),
+      requiredYearsExperience: detectRequiredYearsExperience(rawText),
+      minSalaryUsd: salaryInfo.minSalaryUsd,
+      visaSponsorship: detectVisaSponsorship(rawText),
+      salary: salaryInfo.salary,
       publishedAt: toIsoDate(row.updated_at),
       sourceUrl: url,
       applicationLink: url,
@@ -937,6 +1526,8 @@ export function parseLeverJobs(
       extractSkillsAndResponsibilities(rawText);
     const externalId =
       typeof row.id === 'string' ? `${boardSlug}-${row.id}` : hostedUrl;
+    const commitment = typeof cats.commitment === 'string' ? cats.commitment : undefined;
+    const salaryInfo = extractSalaryInfo(rawText);
 
     out.push({
       fingerprint: buildRadarFingerprint('lever', externalId, title, company, hostedUrl),
@@ -947,6 +1538,13 @@ export function parseLeverJobs(
       company,
       location,
       workMode: detectWorkMode(`${location} ${workplaceType}`, rawText),
+      employmentType: detectEmploymentType(title, rawText, commitment),
+      seniority: detectSeniorityLevel(title, rawText),
+      roleFamilies: detectRoleFamilies(title, rawText, [...requiredSkills, ...niceToHaveSkills]),
+      requiredYearsExperience: detectRequiredYearsExperience(rawText),
+      minSalaryUsd: salaryInfo.minSalaryUsd,
+      visaSponsorship: detectVisaSponsorship(rawText),
+      salary: salaryInfo.salary,
       publishedAt: toIsoDate(row.createdAt),
       sourceUrl: hostedUrl,
       applicationLink: applyUrl,
@@ -1010,6 +1608,9 @@ export function parseAshbyJobs(
       extractSkillsAndResponsibilities(rawText);
     const externalId =
       typeof row.id === 'string' ? `${boardSlug}-${row.id}` : jobUrl;
+    const empTypeStr =
+      typeof row.employmentType === 'string' ? row.employmentType : undefined;
+    const salaryInfo = extractSalaryInfo(rawText);
 
     out.push({
       fingerprint: buildRadarFingerprint('ashby', externalId, title, company, jobUrl),
@@ -1024,6 +1625,13 @@ export function parseAshbyJobs(
         rawText,
         typeof row.isRemote === 'boolean' ? row.isRemote : undefined
       ),
+      employmentType: detectEmploymentType(title, rawText, empTypeStr),
+      seniority: detectSeniorityLevel(title, rawText),
+      roleFamilies: detectRoleFamilies(title, rawText, [...requiredSkills, ...niceToHaveSkills]),
+      requiredYearsExperience: detectRequiredYearsExperience(rawText),
+      minSalaryUsd: salaryInfo.minSalaryUsd,
+      visaSponsorship: detectVisaSponsorship(rawText),
+      salary: salaryInfo.salary,
       publishedAt: toIsoDate(row.publishedAt),
       sourceUrl: jobUrl,
       applicationLink: applyUrl,
@@ -1042,6 +1650,8 @@ export function buildRadarCandidateFromParsedJob(
   source: RadarSourceType,
   sourceLabel: string
 ): RadarCandidateJob {
+  const combinedSkills = [...job.requiredSkills, ...job.niceToHaveSkills];
+  const salaryInfo = extractSalaryInfo(job.rawText, job.salary);
   return {
     fingerprint: buildRadarFingerprint(
       source,
@@ -1057,6 +1667,17 @@ export function buildRadarCandidateFromParsedJob(
     company: job.company,
     location: job.location,
     workMode: job.workMode,
+    employmentType: job.employmentType ?? detectEmploymentType(job.title, job.rawText),
+    seniority: job.seniority ?? detectSeniorityLevel(job.title, job.rawText),
+    roleFamilies:
+      job.roleFamilies && job.roleFamilies.length > 0
+        ? job.roleFamilies
+        : detectRoleFamilies(job.title, job.rawText, combinedSkills),
+    requiredYearsExperience:
+      job.requiredYearsExperience ?? detectRequiredYearsExperience(job.rawText),
+    minSalaryUsd: salaryInfo.minSalaryUsd,
+    visaSponsorship: detectVisaSponsorship(job.rawText),
+    salary: salaryInfo.salary,
     publishedAt: job.createdAt,
     sourceUrl: job.sourceUrl,
     applicationLink: job.applicationLink || job.sourceUrl,
@@ -1104,11 +1725,251 @@ export function buildRadarCandidateCorpus(profile: CandidateProfile): string {
     .join('\n');
 }
 
+export interface RadarFilterEvaluation {
+  passed: boolean;
+  matchedFilters: string[];
+  missedFilters: string[];
+  excludedKeywordHits: string[];
+  excludedCompanyHits: string[];
+  workModeMatched: boolean;
+  matchedStackCount: number;
+}
+
+export function evaluateRadarFilters(
+  job: Pick<
+    RadarCandidateJob,
+    | 'title'
+    | 'company'
+    | 'location'
+    | 'workMode'
+    | 'rawText'
+    | 'requiredSkills'
+    | 'niceToHaveSkills'
+    | 'employmentType'
+    | 'seniority'
+    | 'roleFamilies'
+    | 'salary'
+    | 'minSalaryUsd'
+  >,
+  filters: RadarMultiSelectFilters,
+  options?: { mode?: 'live' | 'scan' }
+): RadarFilterEvaluation {
+  const mode = options?.mode ?? 'live';
+  const searchableJobText = `${job.title}\n${job.company}\n${job.location}\n${job.requiredSkills.join(', ')}\n${job.niceToHaveSkills.join(', ')}\n${job.rawText}`;
+
+  const matchedFilters: string[] = [];
+  const missedFilters: string[] = [];
+
+  // 1. Negative keywords & companies (NOR)
+  const excludedKeywordHits: string[] = [];
+  for (const ex of filters.excludedKeywords ?? []) {
+    if (keywordAppearsInText(searchableJobText, ex)) {
+      excludedKeywordHits.push(ex);
+    }
+  }
+  if (excludedKeywordHits.length > 0) {
+    missedFilters.push(
+      `Matched excluded keyword(s): ${excludedKeywordHits.join(', ')}`
+    );
+  }
+
+  const excludedCompanyHits: string[] = [];
+  const companyLower = job.company.trim().toLowerCase();
+  for (const comp of filters.excludedCompanies ?? []) {
+    const clean = comp.trim();
+    if (!clean) continue;
+    if (
+      keywordAppearsInText(job.company, clean) ||
+      companyLower.includes(clean.toLowerCase())
+    ) {
+      excludedCompanyHits.push(clean);
+    }
+  }
+  if (excludedCompanyHits.length > 0) {
+    missedFilters.push(
+      `Excluded company/agency match: ${excludedCompanyHits.join(', ')}`
+    );
+  }
+
+  // 2. Work Mode (OR within group)
+  let workModeMatched = true;
+  if (filters.workModes.length > 0) {
+    const allThreeSelected = filters.workModes.length >= 3;
+    if (mode === 'scan' || allThreeSelected) {
+      workModeMatched =
+        job.workMode === 'unspecified' ||
+        filters.workModes.includes(job.workMode as RadarWorkModeOption);
+    } else {
+      workModeMatched = filters.workModes.includes(
+        job.workMode as RadarWorkModeOption
+      );
+    }
+
+    if (workModeMatched) {
+      if (!allThreeSelected && job.workMode !== 'unspecified') {
+        matchedFilters.push(
+          `Work: ${job.workMode === 'onsite' ? 'On-site' : job.workMode.charAt(0).toUpperCase() + job.workMode.slice(1)}`
+        );
+      }
+    } else {
+      missedFilters.push(
+        `Work mode "${job.workMode}" is outside selected (${filters.workModes
+          .map((m) => (m === 'onsite' ? 'On-site' : m))
+          .join(', ')})`
+      );
+    }
+  }
+
+  // 3. Employment Type (OR within group)
+  const empType =
+    job.employmentType ?? detectEmploymentType(job.title, job.rawText);
+  if (filters.employmentTypes.length > 0) {
+    if (
+      empType !== 'unspecified' &&
+      filters.employmentTypes.includes(empType as RadarEmploymentTypeOption)
+    ) {
+      matchedFilters.push(`Type: ${RADAR_EMPLOYMENT_TYPE_LABELS[empType]}`);
+    } else {
+      missedFilters.push(
+        `Employment type (${RADAR_EMPLOYMENT_TYPE_LABELS[empType]}) outside selected (${filters.employmentTypes
+          .map((t) => RADAR_EMPLOYMENT_TYPE_LABELS[t])
+          .join(', ')})`
+      );
+    }
+  }
+
+  // 4. Locations / Timezones (OR within group)
+  if (filters.locations.length > 0) {
+    const matchedLocs = filters.locations.filter((tag) =>
+      matchesLocationTag(job, tag)
+    );
+    if (matchedLocs.length > 0) {
+      matchedFilters.push(`Location: ${matchedLocs.join(', ')}`);
+    } else {
+      missedFilters.push(
+        `Location "${job.location}" did not match selected region(s): ${filters.locations.join(', ')}`
+      );
+    }
+  }
+
+  // 5. Remote from Bangladesh toggle
+  if (filters.remoteBangladeshOnly) {
+    if (isJobRemoteBangladeshCompatible(job.location, job.workMode, job.rawText)) {
+      matchedFilters.push('Bangladesh-compatible remote');
+    } else {
+      missedFilters.push('Not verified as remote-from-Bangladesh compatible');
+    }
+  }
+
+  // 6. Role Families (OR within group)
+  const roleFamilies =
+    job.roleFamilies && job.roleFamilies.length > 0
+      ? job.roleFamilies
+      : detectRoleFamilies(job.title, job.rawText, [
+          ...job.requiredSkills,
+          ...job.niceToHaveSkills,
+        ]);
+  if (filters.roleFamilies.length > 0) {
+    const familyHits = filters.roleFamilies.filter((rf) =>
+      roleFamilies.includes(rf)
+    );
+    if (familyHits.length > 0) {
+      matchedFilters.push(
+        `Role: ${familyHits.map((f) => RADAR_ROLE_FAMILY_LABELS[f]).join(', ')}`
+      );
+    } else {
+      missedFilters.push(
+        `Role family outside selected (${filters.roleFamilies
+          .map((f) => RADAR_ROLE_FAMILY_LABELS[f])
+          .join(', ')})`
+      );
+    }
+  }
+
+  // 7. Tech Stacks (OR within group)
+  const stackHits = (filters.techStacks ?? []).filter((st) =>
+    keywordAppearsInText(searchableJobText, st)
+  );
+  if ((filters.techStacks ?? []).length > 0) {
+    if (stackHits.length > 0) {
+      matchedFilters.push(`Stack: ${stackHits.join(', ')}`);
+    } else {
+      missedFilters.push(
+        `Tech stack missing selected (${filters.techStacks.join(', ')})`
+      );
+    }
+  }
+
+  // 8. Seniority Levels (OR within group)
+  const seniority = job.seniority ?? detectSeniorityLevel(job.title, job.rawText);
+  if (filters.seniorityLevels.length > 0) {
+    if (
+      seniority !== 'unspecified' &&
+      filters.seniorityLevels.includes(seniority as RadarSeniorityOption)
+    ) {
+      matchedFilters.push(`Seniority: ${RADAR_SENIORITY_LABELS[seniority]}`);
+    } else {
+      missedFilters.push(
+        `Seniority (${RADAR_SENIORITY_LABELS[seniority]}) outside selected (${filters.seniorityLevels
+          .map((s) => RADAR_SENIORITY_LABELS[s])
+          .join(', ')})`
+      );
+    }
+  }
+
+  // 9. Minimum Salary USD floor (undisclosed salaries pass so candidates aren't hidden)
+  if (filters.minSalaryUsd && filters.minSalaryUsd > 0) {
+    const salaryInfo =
+      job.minSalaryUsd !== undefined
+        ? { salary: job.salary, minSalaryUsd: job.minSalaryUsd }
+        : extractSalaryInfo(job.rawText, job.salary);
+    if (salaryInfo.minSalaryUsd !== undefined) {
+      if (salaryInfo.minSalaryUsd >= filters.minSalaryUsd) {
+        matchedFilters.push(
+          `Compensation >= $${filters.minSalaryUsd.toLocaleString()}`
+        );
+      } else {
+        missedFilters.push(
+          `Listed compensation (~$${salaryInfo.minSalaryUsd.toLocaleString()}) is below $${filters.minSalaryUsd.toLocaleString()}`
+        );
+      }
+    }
+  }
+
+  const passed =
+    excludedKeywordHits.length === 0 &&
+    excludedCompanyHits.length === 0 &&
+    workModeMatched &&
+    missedFilters.length === 0;
+
+  return {
+    passed,
+    matchedFilters,
+    missedFilters,
+    excludedKeywordHits,
+    excludedCompanyHits,
+    workModeMatched,
+    matchedStackCount: stackHits.length,
+  };
+}
+
 export function evaluateJobEligibilityDeterministic(
   profile: CandidateProfile,
   job: Pick<
     RadarCandidateJob,
-    'title' | 'company' | 'location' | 'workMode' | 'rawText' | 'requiredSkills' | 'niceToHaveSkills'
+    | 'title'
+    | 'company'
+    | 'location'
+    | 'workMode'
+    | 'rawText'
+    | 'requiredSkills'
+    | 'niceToHaveSkills'
+    | 'employmentType'
+    | 'seniority'
+    | 'roleFamilies'
+    | 'requiredYearsExperience'
+    | 'salary'
+    | 'minSalaryUsd'
   >,
   preferences: RadarPreferences
 ): {
@@ -1127,31 +1988,29 @@ export function evaluateJobEligibilityDeterministic(
   const searchableJobText = `${job.title}\n${job.company}\n${job.location}\n${job.requiredSkills.join(', ')}\n${job.niceToHaveSkills.join(', ')}\n${job.rawText}`;
   const searchableCandidateText = `${candidateCorpus}\n${profile.skills.join(', ')}`;
 
+  const effectiveTargets = Array.from(
+    new Set([
+      ...preferences.targetKeywords,
+      ...(preferences.techStacks ?? []),
+      ...(preferences.roleFamilies ?? []).map((rf) => RADAR_ROLE_FAMILY_LABELS[rf]),
+    ])
+  );
+
   const matchedKeywords: string[] = [];
-  for (const kw of preferences.targetKeywords) {
+  for (const kw of effectiveTargets) {
     if (keywordAppearsInText(searchableJobText, kw)) {
       const candidateHas =
         keywordAppearsInText(searchableCandidateText, kw) ||
-        /full[\s-]+stack|software|frontend|backend|developer|engineer/i.test(kw);
+        /full[\s-]+stack|software|frontend|backend|developer|engineer|ai\s*\/\s*automation/i.test(
+          kw
+        );
       if (candidateHas) {
         matchedKeywords.push(kw);
       }
     }
   }
 
-  const excludedHits: string[] = [];
-  for (const ex of preferences.excludedKeywords) {
-    if (keywordAppearsInText(searchableJobText, ex)) {
-      excludedHits.push(ex);
-    }
-  }
-
-  const workModeMatched =
-    job.workMode === 'unspecified' ||
-    preferences.workModes.length === 0 ||
-    preferences.workModes.includes(
-      job.workMode as RadarWorkModeOption
-    );
+  const filterEval = evaluateRadarFilters(job, preferences, { mode: 'scan' });
 
   const totalSignalCount =
     ats.matchedSkills.length +
@@ -1164,16 +2023,16 @@ export function evaluateJobEligibilityDeterministic(
       effectiveDenominator
   );
 
-  const targetDenominator = Math.max(1, Math.min(preferences.targetKeywords.length, 3));
+  const targetDenominator = Math.max(1, Math.min(effectiveTargets.length, 3));
   const targetAlignment =
-    preferences.targetKeywords.length > 0
+    effectiveTargets.length > 0
       ? Math.min(1, matchedKeywords.length / targetDenominator)
       : 1;
 
   let eligibilityScore = 0;
   if (ats.matchedSkills.length === 0 && matchedKeywords.length === 0) {
     eligibilityScore = Math.min(22, ats.fitScore);
-  } else if (preferences.targetKeywords.length > 0) {
+  } else if (effectiveTargets.length > 0) {
     eligibilityScore = Math.round(
       Math.min(
         98,
@@ -1186,12 +2045,29 @@ export function evaluateJobEligibilityDeterministic(
     );
   }
 
+  const reqYears =
+    job.requiredYearsExperience ?? detectRequiredYearsExperience(job.rawText);
+  const candidateYears = estimateCandidateYearsExperience(profile);
+  const experienceGapNote =
+    reqYears !== undefined
+      ? candidateYears !== undefined && candidateYears + 0.5 < reqYears
+        ? `Role asks for ${reqYears}+ yrs; verified resume timeline shows ~${candidateYears} yrs`
+        : candidateYears === undefined
+          ? `Role asks for ${reqYears}+ yrs experience`
+          : undefined
+      : undefined;
+
   const matchReasons: string[] = [];
   if (ats.matchedSkills.length > 0) {
     matchReasons.push(
       `Verified stack overlap (${ats.matchedSkills.length}): ${ats.matchedSkills
         .slice(0, 5)
         .join(', ')}`
+    );
+  }
+  if (filterEval.matchedFilters.length > 0) {
+    matchReasons.push(
+      `Matched criteria: ${filterEval.matchedFilters.slice(0, 4).join(' · ')}`
     );
   }
   if (matchedKeywords.length > 0) {
@@ -1204,19 +2080,11 @@ export function evaluateJobEligibilityDeterministic(
       `Adjacent transferable skills: ${ats.adjacentSkills.slice(0, 3).join(', ')}`
     );
   }
-  if (job.workMode !== 'unspecified' && workModeMatched) {
+  if (job.workMode !== 'unspecified' && filterEval.workModeMatched && filterEval.matchedFilters.length === 0) {
     matchReasons.push(`Matches preferred ${job.workMode} work mode`);
   }
 
-  const filterReasons: string[] = [];
-  if (excludedHits.length > 0) {
-    filterReasons.push(`Matched excluded keyword(s): ${excludedHits.join(', ')}`);
-  }
-  if (!workModeMatched) {
-    filterReasons.push(
-      `Work mode "${job.workMode}" is outside preferred modes (${preferences.workModes.join(', ')})`
-    );
-  }
+  const filterReasons: string[] = [...filterEval.missedFilters];
   if (eligibilityScore < preferences.minEligibilityThreshold) {
     filterReasons.push(
       `Eligibility score ${eligibilityScore}% is below your ${preferences.minEligibilityThreshold}% threshold`
@@ -1232,9 +2100,7 @@ export function evaluateJobEligibilityDeterministic(
   }
 
   const eligible =
-    excludedHits.length === 0 &&
-    workModeMatched &&
-    eligibilityScore >= preferences.minEligibilityThreshold;
+    filterEval.passed && eligibilityScore >= preferences.minEligibilityThreshold;
 
   return {
     eligible,
@@ -1247,8 +2113,13 @@ export function evaluateJobEligibilityDeterministic(
       missingRequiredSkills: ats.missingRequiredSkills,
       missingNiceToHaveSkills: ats.missingNiceToHaveSkills,
       matchedKeywords,
-      excludedHits,
-      workModeMatched,
+      excludedHits: filterEval.excludedKeywordHits,
+      excludedCompanyHits: filterEval.excludedCompanyHits,
+      workModeMatched: filterEval.workModeMatched,
+      criteriaPassed: filterEval.passed,
+      matchedFilters: filterEval.matchedFilters,
+      missedFilters: filterEval.missedFilters,
+      experienceGapNote,
       matchReasons,
       filterReasons,
     },

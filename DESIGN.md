@@ -5,10 +5,10 @@ White-label-ready design system adapted from `~/.gemini/GEMINI.md` for a commerc
 ## 1. Domain Classification
 - **Domain:** Job-post parsing (pasted descriptions, LinkedIn/Facebook/web URLs), candidate resume + GitHub grounding, ATS keyword alignment, and application packet studio.
 - **Canonical Routes:**
-  - `/` — Step 1: Job Post Intake & Live ATS Preview
-  - `/radar` — Automated Job Radar, Eligibility Matcher, Auto-Draft & 3-Tab Application Tracker (`Applied`, `Eligible Queue`, `Filtered`)
+  - `/` — Step 1: Job Post Intake, Metadata Detection, Live ATS Preview & Grounded Match Breakdown
+  - `/radar` — Automated Job Radar, Multi-Select Filters & Search Presets, Eligibility Matcher, Auto-Draft & 3-Tab Application Tracker (`Applied`, `Eligible Queue`, `Filtered`)
   - `/candidate` — Step 2: Candidate & GitHub Grounding (`/profile` redirects cleanly to `/candidate`)
-  - `/packets` — Step 3: ATS Alignment & Application Packet Studio (with integrated Application Tracker toggle)
+  - `/packets` — Step 3: ATS Alignment & Application Packet Studio (5-Stage Pipeline: `Ready`, `Drafted`, `Applied`, `Follow-Up Due`, `Interview` + Custom Portal Q&A + Integrated Application Tracker)
 - **Posture:** Calm commercial SaaS workbench — neutral slate-paper surfaces, crisp borders, high-contrast cobalt-ink primary actions (customizable via `NEXT_PUBLIC_BRAND_ACCENT`, which automatically derives `--accent-primary`, `--accent-hover`, and `--accent-soft`), and `tabular-nums` alignment metrics.
 
 ## 2. 60-30-10 Color Palette (WCAG AA >= 4.5:1)

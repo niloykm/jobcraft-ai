@@ -1,7 +1,8 @@
-import { IsIn, IsObject, IsOptional, IsString } from 'class-validator';
+import { IsArray, IsIn, IsObject, IsOptional, IsString } from 'class-validator';
 import type {
   ApplicationPacket,
   PacketStatus,
+  PromptAnswer,
   UpdateApplicationRequest,
 } from '@jobcraft/shared';
 
@@ -31,7 +32,7 @@ export class UpdateApplicationDto implements UpdateApplicationRequest {
   emailBody?: string;
 
   @IsOptional()
-  @IsIn(['draft_ready', 'gmail_drafted', 'applied', 'follow_up_due'])
+  @IsIn(['draft_ready', 'gmail_drafted', 'applied', 'follow_up_due', 'interview'])
   status?: PacketStatus;
 
   @IsOptional()
@@ -53,6 +54,10 @@ export class UpdateApplicationDto implements UpdateApplicationRequest {
   @IsOptional()
   @IsString()
   appliedAt?: string;
+
+  @IsOptional()
+  @IsArray()
+  promptChecklist?: PromptAnswer[];
 
   @IsOptional()
   @IsObject()

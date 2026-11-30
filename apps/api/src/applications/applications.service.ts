@@ -9,6 +9,10 @@ import {
   buildDeterministicPortalAnswer,
   buildGroundingProofAndDiff,
   buildInterviewPrepKit,
+  detectEmploymentType,
+  detectRequiredYearsExperience,
+  detectSeniorityLevel,
+  extractSalaryInfo,
   guardEducationClaims,
   isPlaceholderCompany,
   markdownToPlainText,
@@ -128,6 +132,18 @@ export class ApplicationsService {
       shortPitch: dto.shortPitch ?? existing.shortPitch,
       emailSubject: dto.emailSubject ?? existing.emailSubject,
       emailBody: dto.emailBody ?? existing.emailBody,
+      promptChecklist: Array.isArray(dto.promptChecklist)
+        ? dto.promptChecklist
+            .filter(
+              (item) =>
+                item &&
+                typeof item.prompt === 'string' &&
+                typeof item.answer === 'string' &&
+                item.prompt.trim().length > 0 &&
+                item.answer.trim().length > 0
+            )
+            .slice(0, 20)
+        : existing.promptChecklist,
       status: nextStatus ?? 'draft_ready',
       statusUpdatedAt: statusChanged ? now : (existing.statusUpdatedAt ?? now),
       followUpNotes:
@@ -156,7 +172,9 @@ export class ApplicationsService {
       .find((j) => j.packetId === saved.id || j.id === saved.radarJobId);
     if (linkedRadar) {
       const isApplied =
-        saved.status === 'applied' || saved.status === 'follow_up_due';
+        saved.status === 'applied' ||
+        saved.status === 'follow_up_due' ||
+        saved.status === 'interview';
       this.storage.upsertRadarJob(
         {
           ...linkedRadar,
@@ -168,9 +186,11 @@ export class ApplicationsService {
               : linkedRadar.actionStatus,
           appliedAt: isApplied ? (saved.appliedAt ?? now) : linkedRadar.appliedAt,
           followUpStatus:
-            saved.status === 'follow_up_due'
-              ? 'follow_up_due'
-              : linkedRadar.followUpStatus,
+            saved.status === 'interview'
+              ? 'interviewing'
+              : saved.status === 'follow_up_due'
+                ? 'follow_up_due'
+                : linkedRadar.followUpStatus,
           followUpDate: saved.followUpDate ?? linkedRadar.followUpDate,
           followUpNotes: saved.followUpNotes ?? linkedRadar.followUpNotes,
           resumeSnapshotMarkdown: saved.tailoredMarkdown,
@@ -376,6 +396,12 @@ export class ApplicationsService {
       company: job.company,
       location: job.location,
       workMode: job.workMode,
+      employmentType:
+        job.employmentType ?? detectEmploymentType(job.title, job.rawText),
+      seniority: job.seniority ?? detectSeniorityLevel(job.title, job.rawText),
+      salary: job.salary ?? extractSalaryInfo(job.rawText).salary,
+      requiredYearsExperience:
+        job.requiredYearsExperience ?? detectRequiredYearsExperience(job.rawText),
       sourceUrl: job.sourceUrl,
       applicationEmail: job.applicationEmail,
       applicationLink: job.applicationLink,

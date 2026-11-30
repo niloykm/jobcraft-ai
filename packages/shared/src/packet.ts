@@ -28,13 +28,15 @@ export const PACKET_STATUS_ORDER: PacketStatus[] = [
   'gmail_drafted',
   'applied',
   'follow_up_due',
+  'interview',
 ];
 
 export const PACKET_STATUS_LABELS: Record<PacketStatus, string> = {
-  draft_ready: 'Draft Ready',
-  gmail_drafted: 'Gmail Drafted',
+  draft_ready: 'Ready',
+  gmail_drafted: 'Drafted',
   applied: 'Applied',
   follow_up_due: 'Follow-Up Due',
+  interview: 'Interview',
 };
 
 export function normalizePacketStatus(raw?: string): PacketStatus {
@@ -42,10 +44,15 @@ export function normalizePacketStatus(raw?: string): PacketStatus {
     raw === 'draft_ready' ||
     raw === 'gmail_drafted' ||
     raw === 'applied' ||
-    raw === 'follow_up_due'
+    raw === 'follow_up_due' ||
+    raw === 'interview'
   ) {
     return raw;
   }
+  const normalized = raw?.trim().toLowerCase();
+  if (normalized === 'interviewing') return 'interview';
+  if (normalized === 'ready' || normalized === 'saved') return 'draft_ready';
+  if (normalized === 'drafted') return 'gmail_drafted';
   return 'draft_ready';
 }
 

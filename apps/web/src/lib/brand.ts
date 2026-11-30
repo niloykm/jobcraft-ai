@@ -1,9 +1,13 @@
 import {
   deriveAccentPalette,
+  RADAR_EMPLOYMENT_TYPE_LABELS,
+  RADAR_SENIORITY_LABELS,
   resolveBrandConfig,
   type AccentPalette,
   type BrandConfig,
+  type EmploymentType,
   type IntakePlatform,
+  type SeniorityLevel,
   type UrlFetchStatus,
   type WorkMode,
 } from '@jobcraft/shared';
@@ -83,6 +87,16 @@ export function formatWorkModeLabel(mode: WorkMode): string {
     case 'unspecified':
       return 'Flexible / Unspecified';
   }
+}
+
+export function formatEmploymentTypeLabel(type?: EmploymentType): string | null {
+  if (!type || type === 'unspecified') return null;
+  return RADAR_EMPLOYMENT_TYPE_LABELS[type];
+}
+
+export function formatSeniorityLabel(level?: SeniorityLevel): string | null {
+  if (!level || level === 'unspecified') return null;
+  return RADAR_SENIORITY_LABELS[level];
 }
 
 export function formatUrlStatusTitle(

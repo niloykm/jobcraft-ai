@@ -2,6 +2,11 @@
 
 import {
   analyzeAtsAlignment,
+  buildTransparentMatchBreakdown,
+  detectEmploymentType,
+  detectRequiredYearsExperience,
+  detectSeniorityLevel,
+  extractSalaryInfo,
   normalizePacketStatus,
   PACKET_STATUS_LABELS,
   type ApplicationPacket,
@@ -14,6 +19,7 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowRight,
+  Briefcase,
   Building2,
   CheckCircle2,
   ClipboardPaste,
@@ -31,6 +37,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { EntitlementNotice } from '@/components/EntitlementNotice';
+import { MatchBreakdownCard } from '@/components/MatchBreakdownCard';
 import { Accordion } from '@/components/motion/Accordion';
 import { Reveal } from '@/components/motion/Reveal';
 import { SegmentedTabs } from '@/components/motion/SegmentedTabs';
@@ -46,7 +53,9 @@ import {
 } from '@/lib/api';
 import {
   brandConfig,
+  formatEmploymentTypeLabel,
   formatPlatformLabel,
+  formatSeniorityLabel,
   formatShortTimestamp,
   formatUrlStatusTitle,
   formatWorkModeLabel,
@@ -165,6 +174,64 @@ export default function JobIntakePage() {
       activeJob.rawText
     );
   }, [activeJob, profile]);
+
+  const activeEmploymentType = useMemo(
+    () =>
+      activeJob?.rawText
+        ? activeJob.employmentType ??
+          detectEmploymentType(activeJob.title, activeJob.rawText)
+        : undefined,
+    [activeJob]
+  );
+
+  const activeSeniority = useMemo(
+    () =>
+      activeJob?.rawText
+        ? activeJob.seniority ??
+          detectSeniorityLevel(activeJob.title, activeJob.rawText)
+        : undefined,
+    [activeJob]
+  );
+
+  const activeSalary = useMemo(
+    () =>
+      activeJob?.rawText
+        ? activeJob.salary ?? extractSalaryInfo(activeJob.rawText).salary
+        : undefined,
+    [activeJob]
+  );
+
+  const activeRequiredYears = useMemo(
+    () =>
+      activeJob?.rawText
+        ? activeJob.requiredYearsExperience ??
+          detectRequiredYearsExperience(activeJob.rawText)
+        : undefined,
+    [activeJob]
+  );
+
+  const activeMatchBreakdown = useMemo(() => {
+    if (!activeJob || !liveAtsPreview) return null;
+    return buildTransparentMatchBreakdown({
+      profile,
+      jobTitle: activeJob.title,
+      company: activeJob.company,
+      location: activeJob.location,
+      workMode: activeJob.workMode,
+      employmentType: activeEmploymentType,
+      seniority: activeSeniority,
+      requiredYearsExperience: activeRequiredYears,
+      rawText: activeJob.rawText,
+      ats: liveAtsPreview,
+    });
+  }, [
+    activeJob,
+    liveAtsPreview,
+    profile,
+    activeEmploymentType,
+    activeSeniority,
+    activeRequiredYears,
+  ]);
 
   const existingPacket = useMemo(() => {
     if (!activeJob) return null;
@@ -499,7 +566,17 @@ export default function JobIntakePage() {
                               {job.title}
                             </p>
                             {linkedStatus && (
-                              <span className="shrink-0 rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--accent-primary)]">
+                              <span
+                                className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium ${
+                                  linkedStatus === 'interview'
+                                    ? 'border-[var(--accent-primary)]/30 bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                                    : linkedStatus === 'applied'
+                                      ? 'border-[var(--success)]/30 bg-[var(--success-bg)] text-[var(--success)]'
+                                      : linkedStatus === 'follow_up_due'
+                                        ? 'border-[var(--warning)]/35 bg-[var(--warning-bg)] text-[var(--warning)]'
+                                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                                }`}
+                              >
                                 {PACKET_STATUS_LABELS[linkedStatus]}
                               </span>
                             )}
@@ -650,6 +727,29 @@ export default function JobIntakePage() {
                           <span className="rounded-md border border-[var(--border-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
                             {formatWorkModeLabel(activeJob.workMode)}
                           </span>
+                          {formatEmploymentTypeLabel(activeEmploymentType) && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                              <Briefcase className="h-3 w-3 text-[var(--text-muted)]" />
+                              <span>
+                                {formatEmploymentTypeLabel(activeEmploymentType)}
+                              </span>
+                            </span>
+                          )}
+                          {formatSeniorityLabel(activeSeniority) && (
+                            <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                              {formatSeniorityLabel(activeSeniority)}
+                            </span>
+                          )}
+                          {activeRequiredYears !== undefined && (
+                            <span className="tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                              {activeRequiredYears}+ yrs
+                            </span>
+                          )}
+                          {activeSalary && (
+                            <span className="tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--text-primary)]">
+                              {activeSalary}
+                            </span>
+                          )}
                         </div>
 
                         <h2 className="text-xl font-bold tracking-tight text-[var(--text-primary)]">
@@ -726,21 +826,29 @@ export default function JobIntakePage() {
                     </div>
 
                     {liveAtsPreview && (
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <ScoreBarCard
-                          label="Role Fit Score"
-                          score={liveAtsPreview.fitScore}
-                          tone="success"
-                          caption={`${liveAtsPreview.matchedSkills.length} direct skill match${
-                            liveAtsPreview.matchedSkills.length === 1 ? '' : 'es'
-                          }`}
-                        />
-                        <ScoreBarCard
-                          label="ATS Readiness"
-                          score={liveAtsPreview.atsReadinessScore}
-                          tone="accent"
-                          caption="Single-column keyword coverage"
-                        />
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <ScoreBarCard
+                            label="Role Fit Score"
+                            score={liveAtsPreview.fitScore}
+                            tone="success"
+                            caption={`${liveAtsPreview.matchedSkills.length} direct skill match${
+                              liveAtsPreview.matchedSkills.length === 1 ? '' : 'es'
+                            }`}
+                          />
+                          <ScoreBarCard
+                            label="ATS Readiness"
+                            score={liveAtsPreview.atsReadinessScore}
+                            tone="accent"
+                            caption="Single-column keyword coverage"
+                          />
+                        </div>
+                        {activeMatchBreakdown && (
+                          <MatchBreakdownCard
+                            breakdown={activeMatchBreakdown}
+                            fitScore={liveAtsPreview.fitScore}
+                          />
+                        )}
                       </div>
                     )}
 

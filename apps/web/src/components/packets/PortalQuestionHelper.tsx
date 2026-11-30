@@ -38,6 +38,7 @@ export function PortalQuestionHelper({
 }: PortalQuestionHelperProps) {
   const [question, setQuestion] = useState('');
   const [tone, setTone] = useState<'concise' | 'detailed'>('concise');
+  const [maxWords, setMaxWords] = useState<number>(120);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [entitlementError, setEntitlementError] =
@@ -48,12 +49,26 @@ export function PortalQuestionHelper({
   const suggestedQuestions = useMemo(() => {
     const primarySkill = packet.ats.matchedSkills[0] || 'Full-Stack Architecture';
     const secondarySkill = packet.ats.matchedSkills[1] || 'REST APIs';
-    return [
+    const gapSkill =
+      packet.ats.missingRequiredSkills[0] || packet.ats.adjacentSkills[0];
+    const items = [
       `Why are you interested in the ${packet.jobTitle} role at ${packet.company}?`,
       `Describe a production system you built with ${primarySkill} and ${secondarySkill}.`,
-      `What measurable impact did you deliver in your most relevant project?`,
+      `How do you handle remote collaboration, timezone overlap, and delivery quality?`,
     ];
-  }, [packet.jobTitle, packet.company, packet.ats.matchedSkills]);
+    if (gapSkill) {
+      items.push(
+        `What is your experience with ${gapSkill} and how do you ramp up on unfamiliar tools?`
+      );
+    }
+    return items;
+  }, [
+    packet.jobTitle,
+    packet.company,
+    packet.ats.matchedSkills,
+    packet.ats.missingRequiredSkills,
+    packet.ats.adjacentSkills,
+  ]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -71,6 +86,7 @@ export function PortalQuestionHelper({
       const result = await answerPortalQuestion(packet.id, {
         question: cleaned,
         tone,
+        maxWords,
         packet,
         profile: profile ?? undefined,
       });
@@ -109,35 +125,65 @@ export function PortalQuestionHelper({
           </p>
         </div>
 
-        <div
-          role="group"
-          aria-label="Portal answer detail level"
-          className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
-        >
-          <button
-            type="button"
-            aria-pressed={tone === 'concise'}
-            onClick={() => setTone('concise')}
-            className={`min-h-[30px] rounded-md px-2.5 text-xs font-medium transition-colors ${
-              tone === 'concise'
-                ? 'bg-[var(--accent-primary)] text-white'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label="Portal answer detail level"
+            className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
           >
-            Concise
-          </button>
-          <button
-            type="button"
-            aria-pressed={tone === 'detailed'}
-            onClick={() => setTone('detailed')}
-            className={`min-h-[30px] rounded-md px-2.5 text-xs font-medium transition-colors ${
-              tone === 'detailed'
-                ? 'bg-[var(--accent-primary)] text-white'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
+            <button
+              type="button"
+              aria-pressed={tone === 'concise'}
+              onClick={() => {
+                setTone('concise');
+                setMaxWords(120);
+              }}
+              className={`min-h-[30px] rounded-md px-2.5 text-xs font-medium transition-colors ${
+                tone === 'concise'
+                  ? 'bg-[var(--accent-primary)] text-white'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              Concise
+            </button>
+            <button
+              type="button"
+              aria-pressed={tone === 'detailed'}
+              onClick={() => {
+                setTone('detailed');
+                setMaxWords(200);
+              }}
+              className={`min-h-[30px] rounded-md px-2.5 text-xs font-medium transition-colors ${
+                tone === 'detailed'
+                  ? 'bg-[var(--accent-primary)] text-white'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              Detailed
+            </button>
+          </div>
+
+          <div
+            role="group"
+            aria-label="Maximum word count"
+            className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
           >
-            Detailed
-          </button>
+            {[80, 120, 200].map((limit) => (
+              <button
+                key={limit}
+                type="button"
+                aria-pressed={maxWords === limit}
+                onClick={() => setMaxWords(limit)}
+                className={`tabular-nums min-h-[30px] rounded-md px-2 font-mono text-[11px] font-medium transition-colors ${
+                  maxWords === limit
+                    ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)] shadow-xs'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                ~{limit}w
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

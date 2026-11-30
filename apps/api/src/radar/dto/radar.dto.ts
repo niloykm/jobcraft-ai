@@ -11,13 +11,17 @@ import type {
   CandidateProfile,
   RadarActionStatus,
   RadarDecisionBucket,
+  RadarEmploymentTypeOption,
   RadarFeedId,
+  RadarFilterPreset,
   RadarFollowUpStatus,
   RadarJobRecord,
   RadarNotification,
   RadarPreferences,
   RadarQueueItem,
+  RadarRoleFamilyOption,
   RadarScanRequest,
+  RadarSeniorityOption,
   RadarWorkModeOption,
   UpdateRadarJobRequest,
 } from '@jobcraft/shared';
@@ -39,8 +43,54 @@ export class UpdateRadarPreferencesDto implements Partial<RadarPreferences> {
 
   @IsOptional()
   @IsArray()
+  @IsIn(['full_time', 'contract', 'part_time', 'freelance', 'internship'], {
+    each: true,
+  })
+  employmentTypes?: RadarEmploymentTypeOption[];
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  locations?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsIn(['full_stack', 'frontend', 'backend', 'ai_automation'], {
+    each: true,
+  })
+  roleFamilies?: RadarRoleFamilyOption[];
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  techStacks?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsIn(['junior', 'mid', 'senior', 'lead'], { each: true })
+  seniorityLevels?: RadarSeniorityOption[];
+
+  @IsOptional()
+  @IsArray()
   @IsString({ each: true })
   excludedKeywords?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  excludedCompanies?: string[];
+
+  @IsOptional()
+  @IsNumber()
+  minSalaryUsd?: number | null;
+
+  @IsOptional()
+  @IsBoolean()
+  remoteBangladeshOnly?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  savedPresets?: RadarFilterPreset[];
 
   @IsOptional()
   @IsNumber()

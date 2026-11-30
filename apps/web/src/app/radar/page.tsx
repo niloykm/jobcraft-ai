@@ -2,8 +2,11 @@
 
 import {
   DEFAULT_RADAR_PREFERENCES,
+  RADAR_EMPLOYMENT_TYPE_LABELS,
   RADAR_FEED_LABELS,
   RADAR_FEED_ORDER,
+  RADAR_ROLE_FAMILY_LABELS,
+  RADAR_SENIORITY_LABELS,
   type ApplicationPacket,
   type CandidateProfile,
   type GmailConnectionStatus,
@@ -571,6 +574,9 @@ export default function JobRadarPage() {
 
   const kpiCounts = useMemo(() => {
     const eligible = jobs.filter((j) => j.bucket === 'eligible').length;
+    const newMatches = jobs.filter(
+      (j) => j.bucket === 'eligible' && j.isNewInLastScan
+    ).length;
     const ready = jobs.filter(
       (j) =>
         j.bucket === 'eligible' &&
@@ -579,7 +585,7 @@ export default function JobRadarPage() {
     ).length;
     const applied = jobs.filter((j) => j.bucket === 'applied').length;
     const filtered = jobs.filter((j) => j.bucket === 'filtered').length;
-    return { eligible, ready, applied, filtered };
+    return { eligible, newMatches, ready, applied, filtered };
   }, [jobs]);
 
   return (
@@ -714,9 +720,16 @@ export default function JobRadarPage() {
         className="grid grid-cols-2 gap-3 sm:grid-cols-4"
       >
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 shadow-xs">
-          <p className="text-xs font-medium text-[var(--text-muted)]">
-            Eligible Queue
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-[var(--text-muted)]">
+              Eligible Queue
+            </p>
+            {kpiCounts.newMatches > 0 && (
+              <span className="tabular-nums rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent-primary)]">
+                +{kpiCounts.newMatches} new
+              </span>
+            )}
+          </div>
           <p className="tabular-nums mt-1 font-mono text-2xl font-bold text-[var(--text-primary)]">
             {kpiCounts.eligible}
           </p>
@@ -1155,7 +1168,7 @@ export default function JobRadarPage() {
                         }
                         className="tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-xs font-semibold text-[var(--text-primary)]"
                       >
-                        {[1, 2, 3, 5, 8, 10].map((n) => (
+                        {[1, 2, 3, 5].map((n) => (
                           <option key={n} value={n}>
                             Top {n}
                           </option>
@@ -1278,6 +1291,75 @@ export default function JobRadarPage() {
                       </div>
                     </div>
                   </Accordion>
+
+                  {(preferences.employmentTypes.length > 0 ||
+                    preferences.locations.length > 0 ||
+                    preferences.roleFamilies.length > 0 ||
+                    preferences.techStacks.length > 0 ||
+                    preferences.seniorityLevels.length > 0 ||
+                    preferences.excludedCompanies.length > 0 ||
+                    preferences.remoteBangladeshOnly) && (
+                    <div className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-[11px]">
+                      <p className="font-semibold text-[var(--text-primary)]">
+                        Active Multi-Select Scan Rules
+                      </p>
+                      <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                        {preferences.employmentTypes.map((e) => (
+                          <span
+                            key={`sr-emp-${e}`}
+                            className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]"
+                          >
+                            {RADAR_EMPLOYMENT_TYPE_LABELS[e]}
+                          </span>
+                        ))}
+                        {preferences.locations.map((loc) => (
+                          <span
+                            key={`sr-loc-${loc}`}
+                            className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]"
+                          >
+                            {loc}
+                          </span>
+                        ))}
+                        {preferences.remoteBangladeshOnly && (
+                          <span className="rounded border border-[var(--accent-primary)]/30 bg-[var(--accent-soft)] px-2 py-0.5 text-[var(--accent-primary)]">
+                            Remote from Bangladesh
+                          </span>
+                        )}
+                        {preferences.roleFamilies.map((rf) => (
+                          <span
+                            key={`sr-rf-${rf}`}
+                            className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]"
+                          >
+                            {RADAR_ROLE_FAMILY_LABELS[rf]}
+                          </span>
+                        ))}
+                        {preferences.techStacks.map((st) => (
+                          <span
+                            key={`sr-st-${st}`}
+                            className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]"
+                          >
+                            {st}
+                          </span>
+                        ))}
+                        {preferences.seniorityLevels.map((sr) => (
+                          <span
+                            key={`sr-sr-${sr}`}
+                            className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]"
+                          >
+                            {RADAR_SENIORITY_LABELS[sr]}
+                          </span>
+                        ))}
+                        {preferences.excludedCompanies.map((co) => (
+                          <span
+                            key={`sr-co-${co}`}
+                            className="rounded border border-[var(--danger)]/25 bg-[var(--danger-bg)] px-2 py-0.5 text-[var(--danger)]"
+                          >
+                            Skip: {co}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   <button
                     type="button"
@@ -1428,6 +1510,8 @@ export default function JobRadarPage() {
           profile={profile}
           gmailStatus={gmailStatus}
           minThreshold={preferences.minEligibilityThreshold}
+          preferences={preferences}
+          onSavePreferences={handleSavePreferences}
           layoutIdPrefix="radar-tracker"
           initialTab={initialTab}
           highlightedJobId={highlightedJobId}

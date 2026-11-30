@@ -2,6 +2,12 @@
 
 import {
   buildResumeFilename,
+  buildTransparentMatchBreakdown,
+  detectEmploymentType,
+  detectRequiredYearsExperience,
+  detectSeniorityLevel,
+  EMPTY_RADAR_CLIENT_FILTERS,
+  evaluateRadarFilters,
   RADAR_FOLLOW_UP_LABELS,
   type ApplicationPacket,
   type CandidateProfile,
@@ -9,11 +15,14 @@ import {
   type RadarDecisionBucket,
   type RadarFollowUpStatus,
   type RadarJobRecord,
+  type RadarMultiSelectFilters,
+  type RadarPreferences,
   type UpdateRadarJobRequest,
 } from '@jobcraft/shared';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowUpRight,
+  Briefcase,
   Building2,
   Calendar,
   Check,
@@ -27,6 +36,7 @@ import {
   Loader2,
   Mail,
   MapPin,
+  MessageSquarePlus,
   Paperclip,
   Search,
   SkipForward,
@@ -35,11 +45,23 @@ import {
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
+import { MatchBreakdownCard } from '@/components/MatchBreakdownCard';
 import { Accordion } from '@/components/motion/Accordion';
 import { Reveal } from '@/components/motion/Reveal';
 import { SegmentedTabs } from '@/components/motion/SegmentedTabs';
-import { createGmailDraft, saveActivePacketId } from '@/lib/api';
-import { formatShortTimestamp, formatWorkModeLabel, safeHttpHref } from '@/lib/brand';
+import { JobFilterBar } from '@/components/radar/JobFilterBar';
+import {
+  createGmailDraft,
+  saveActivePacketId,
+  saveActivePacketTab,
+} from '@/lib/api';
+import {
+  formatEmploymentTypeLabel,
+  formatSeniorityLabel,
+  formatShortTimestamp,
+  formatWorkModeLabel,
+  safeHttpHref,
+} from '@/lib/brand';
 import {
   buildAtsResumePdfBytes,
   downloadAtsResumePdf,
@@ -55,6 +77,8 @@ interface ApplicationTrackerProps {
   profile: CandidateProfile | null;
   gmailStatus: GmailConnectionStatus | null;
   minThreshold: number;
+  preferences?: RadarPreferences;
+  onSavePreferences?: (custom: Partial<RadarPreferences>) => Promise<void>;
   layoutIdPrefix: string;
   initialTab?: RadarDecisionBucket;
   highlightedJobId?: string | null;
@@ -117,6 +141,8 @@ export function ApplicationTracker({
   profile,
   gmailStatus,
   minThreshold,
+  preferences,
+  onSavePreferences,
   layoutIdPrefix,
   initialTab = 'eligible',
   highlightedJobId,
@@ -128,6 +154,9 @@ export function ApplicationTracker({
   const [activeTab, setActiveTab] = useState<RadarDecisionBucket>(initialTab);
   const [eligibleFilter, setEligibleFilter] = useState<EligibleSubFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [liveFilters, setLiveFilters] = useState<RadarMultiSelectFilters>({
+    ...EMPTY_RADAR_CLIENT_FILTERS,
+  });
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -162,36 +191,33 @@ export function ApplicationTracker({
     return map;
   }, [packets]);
 
-  const counts = useMemo(() => {
-    const applied = jobs.filter((j) => j.bucket === 'applied').length;
-    const eligible = jobs.filter((j) => j.bucket === 'eligible').length;
-    const filtered = jobs.filter((j) => j.bucket === 'filtered').length;
-    return { applied, eligible, filtered };
-  }, [jobs]);
+  const hasLiveMultiFilters = useMemo(
+    () =>
+      liveFilters.workModes.length > 0 ||
+      liveFilters.employmentTypes.length > 0 ||
+      liveFilters.locations.length > 0 ||
+      liveFilters.roleFamilies.length > 0 ||
+      liveFilters.techStacks.length > 0 ||
+      liveFilters.seniorityLevels.length > 0 ||
+      liveFilters.excludedKeywords.length > 0 ||
+      liveFilters.excludedCompanies.length > 0 ||
+      Boolean(liveFilters.minSalaryUsd) ||
+      Boolean(liveFilters.remoteBangladeshOnly),
+    [liveFilters]
+  );
 
-  const eligibleSubCounts = useMemo(() => {
-    const eligibleJobs = jobs.filter((j) => j.bucket === 'eligible');
-    return {
-      all: eligibleJobs.length,
-      gmail_draft_ready: eligibleJobs.filter(
-        (j) => j.actionStatus === 'gmail_draft_ready'
-      ).length,
-      portal_action_ready: eligibleJobs.filter(
-        (j) => j.actionStatus === 'portal_action_ready'
-      ).length,
-      new_match: eligibleJobs.filter((j) => j.actionStatus === 'new_match').length,
-    };
-  }, [jobs]);
+  const filterEvaluations = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof evaluateRadarFilters>>();
+    for (const job of jobs) {
+      map.set(job.id, evaluateRadarFilters(job, liveFilters, { mode: 'live' }));
+    }
+    return map;
+  }, [jobs, liveFilters]);
 
-  const visibleJobs = useMemo(() => {
+  const filteredBaseJobs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return jobs.filter((job) => {
-      if (job.bucket !== activeTab) return false;
-      if (
-        activeTab === 'eligible' &&
-        eligibleFilter !== 'all' &&
-        job.actionStatus !== eligibleFilter
-      ) {
+      if (hasLiveMultiFilters && filterEvaluations.get(job.id)?.passed === false) {
         return false;
       }
       if (!q) return true;
@@ -207,7 +233,42 @@ export function ApplicationTracker({
         .toLowerCase();
       return haystack.includes(q);
     });
-  }, [jobs, activeTab, eligibleFilter, searchQuery]);
+  }, [jobs, hasLiveMultiFilters, filterEvaluations, searchQuery]);
+
+  const counts = useMemo(() => {
+    const applied = filteredBaseJobs.filter((j) => j.bucket === 'applied').length;
+    const eligible = filteredBaseJobs.filter((j) => j.bucket === 'eligible').length;
+    const filtered = filteredBaseJobs.filter((j) => j.bucket === 'filtered').length;
+    return { applied, eligible, filtered };
+  }, [filteredBaseJobs]);
+
+  const eligibleSubCounts = useMemo(() => {
+    const eligibleJobs = filteredBaseJobs.filter((j) => j.bucket === 'eligible');
+    return {
+      all: eligibleJobs.length,
+      gmail_draft_ready: eligibleJobs.filter(
+        (j) => j.actionStatus === 'gmail_draft_ready'
+      ).length,
+      portal_action_ready: eligibleJobs.filter(
+        (j) => j.actionStatus === 'portal_action_ready'
+      ).length,
+      new_match: eligibleJobs.filter((j) => j.actionStatus === 'new_match').length,
+    };
+  }, [filteredBaseJobs]);
+
+  const visibleJobs = useMemo(() => {
+    return filteredBaseJobs.filter((job) => {
+      if (job.bucket !== activeTab) return false;
+      if (
+        activeTab === 'eligible' &&
+        eligibleFilter !== 'all' &&
+        job.actionStatus !== eligibleFilter
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [filteredBaseJobs, activeTab, eligibleFilter]);
 
   async function copyText(key: string, text: string) {
     setActionError(null);
@@ -357,6 +418,15 @@ export function ApplicationTracker({
       aria-label="Application Tracker"
       className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-xs sm:p-5"
     >
+      <JobFilterBar
+        filters={liveFilters}
+        onChange={setLiveFilters}
+        preferences={preferences}
+        onSavePreferences={onSavePreferences}
+        totalJobsCount={jobs.length}
+        filteredJobsCount={filteredBaseJobs.length}
+      />
+
       <div className="flex flex-col gap-3 border-b border-[var(--border-subtle)] pb-4 lg:flex-row lg:items-center lg:justify-between">
         <SegmentedTabs<RadarDecisionBucket>
           layoutId={`${layoutIdPrefix}-tabs`}
@@ -503,10 +573,11 @@ export function ApplicationTracker({
           {visibleJobs.length === 0 ? (
             <EmptyTrackerState
               activeTab={activeTab}
-              hasSearch={Boolean(searchQuery.trim())}
+              hasSearch={Boolean(searchQuery.trim()) || hasLiveMultiFilters}
               onClearSearch={() => {
                 setSearchQuery('');
                 setEligibleFilter('all');
+                setLiveFilters({ ...EMPTY_RADAR_CLIENT_FILTERS });
               }}
               onScanClick={onScanClick}
             />
@@ -525,6 +596,37 @@ export function ApplicationTracker({
               const isBusy = busyJobId === job.id;
               const resumeSnapshot =
                 job.resumeSnapshotMarkdown || linkedPacket?.tailoredMarkdown || '';
+              const evalMeta = filterEvaluations.get(job.id);
+              const inferredEmpType =
+                job.employmentType ?? detectEmploymentType(job.title, job.rawText);
+              const empTypeLabel = formatEmploymentTypeLabel(inferredEmpType);
+              const inferredSeniority =
+                job.seniority ?? detectSeniorityLevel(job.title, job.rawText);
+              const seniorityLabel = formatSeniorityLabel(inferredSeniority);
+              const reqYears =
+                job.requiredYearsExperience ??
+                detectRequiredYearsExperience(job.rawText);
+              const matchBreakdown = buildTransparentMatchBreakdown({
+                profile,
+                jobTitle: job.title,
+                company: job.company,
+                location: job.location,
+                workMode: job.workMode,
+                employmentType: inferredEmpType,
+                seniority: inferredSeniority,
+                requiredYearsExperience: reqYears,
+                rawText: job.rawText,
+                matchedFilters: evalMeta?.matchedFilters,
+                ats: {
+                  fitScore: job.score.eligibilityScore,
+                  atsReadinessScore: job.score.atsReadinessScore,
+                  matchedSkills: job.score.matchedSkills,
+                  adjacentSkills: job.score.adjacentSkills,
+                  missingRequiredSkills: job.score.missingRequiredSkills,
+                  missingNiceToHaveSkills: job.score.missingNiceToHaveSkills,
+                  formattingNotes: [],
+                },
+              });
 
               const followDraft = followUpDrafts[job.id] ?? {
                 status: job.followUpStatus ?? 'none',
@@ -550,7 +652,7 @@ export function ApplicationTracker({
                               minThreshold
                             )}`}
                           >
-                            {job.score.eligibilityScore}% Fit
+                            {job.score.eligibilityScore}% · {matchBreakdown.fitLabel}
                           </span>
                           <span className="tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
                             ATS {job.score.atsReadinessScore}%
@@ -560,6 +662,11 @@ export function ApplicationTracker({
                           >
                             {badge.label}
                           </span>
+                          {job.isNewInLastScan && job.bucket === 'eligible' && (
+                            <span className="rounded-md border border-[var(--accent-primary)]/35 bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent-primary)]">
+                              New Match
+                            </span>
+                          )}
                           <span className="rounded-md bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
                             {job.sourceLabel}
                           </span>
@@ -589,8 +696,24 @@ export function ApplicationTracker({
                               {job.location} · {formatWorkModeLabel(job.workMode)}
                             </span>
                           </span>
+                          {empTypeLabel && (
+                            <span className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                              <Briefcase className="h-3 w-3 text-[var(--text-muted)]" />
+                              <span>{empTypeLabel}</span>
+                            </span>
+                          )}
+                          {seniorityLabel && (
+                            <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                              {seniorityLabel}
+                            </span>
+                          )}
+                          {reqYears !== undefined && (
+                            <span className="tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                              {reqYears}+ yrs
+                            </span>
+                          )}
                           {job.salary && (
-                            <span className="tabular-nums font-mono text-[11px] text-[var(--text-primary)]">
+                            <span className="tabular-nums font-mono text-[11px] font-medium text-[var(--text-primary)]">
                               {job.salary}
                             </span>
                           )}
@@ -634,17 +757,31 @@ export function ApplicationTracker({
                                 <span>Generate Kit &amp; Apply</span>
                               </button>
                             ) : (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  saveActivePacketId(linkedPacket.id);
-                                  router.push('/packets');
-                                }}
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
-                              >
-                                <FileCheck2 className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-                                <span>Open Packet</span>
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    saveActivePacketId(linkedPacket.id);
+                                    router.push('/packets');
+                                  }}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
+                                >
+                                  <FileCheck2 className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                                  <span>Open Packet</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    saveActivePacketId(linkedPacket.id);
+                                    saveActivePacketTab('checklist');
+                                    router.push('/packets');
+                                  }}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
+                                >
+                                  <MessageSquarePlus className="h-3.5 w-3.5" />
+                                  <span>Custom Q&amp;A</span>
+                                </button>
+                              </>
                             )}
 
                             {safeGmailDraftHref && (
@@ -763,7 +900,7 @@ export function ApplicationTracker({
                       </div>
                     </div>
 
-                    {/* Eligibility / Filter Rationale */}
+                    {/* Eligibility / Filter Rationale & Why This Fits / What's Missing */}
                     {activeTab === 'filtered' ? (
                       <div className="space-y-2 rounded-lg border border-[var(--warning)]/25 bg-[var(--warning-bg)]/65 p-3 text-xs">
                         <p className="font-semibold text-[var(--warning)]">
@@ -776,18 +913,11 @@ export function ApplicationTracker({
                         </ul>
                       </div>
                     ) : (
-                      job.score.matchReasons.length > 0 && (
-                        <div className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-xs">
-                          <p className="font-semibold text-[var(--text-primary)]">
-                            Why It Matched (Grounded Evidence)
-                          </p>
-                          <ul className="list-disc space-y-1 pl-4 text-[var(--text-secondary)]">
-                            {job.score.matchReasons.map((reason, rIdx) => (
-                              <li key={`${job.id}-mr-${rIdx}`}>{reason}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )
+                      <MatchBreakdownCard
+                        breakdown={matchBreakdown}
+                        fitScore={job.score.eligibilityScore}
+                        compact
+                      />
                     )}
 
                     {/* Skill Alignment & Missing Keywords */}
@@ -984,9 +1114,65 @@ export function ApplicationTracker({
                       </Accordion>
                     )}
 
-                    {/* Applied Tab: Follow-Up Controls & Tailored Resume Snapshot */}
+                    {/* Applied Tab: Quick Stage Pills, Follow-Up Controls & Tailored Resume Snapshot */}
                     {activeTab === 'applied' && (
                       <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
+                          <span className="font-semibold text-[var(--text-primary)]">
+                            Pipeline Stage
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {(
+                              [
+                                { value: 'none', label: 'Applied' },
+                                { value: 'follow_up_due', label: 'Follow-Up Due' },
+                                { value: 'interviewing', label: 'Interview' },
+                                { value: 'closed', label: 'Closed' },
+                              ] as Array<{
+                                value: RadarFollowUpStatus;
+                                label: string;
+                              }>
+                            ).map((stage) => {
+                              const currentStage =
+                                job.followUpStatus && job.followUpStatus !== 'scheduled'
+                                  ? job.followUpStatus
+                                  : 'none';
+                              const active = currentStage === stage.value;
+                              return (
+                                <button
+                                  key={stage.value}
+                                  type="button"
+                                  disabled={isBusy}
+                                  aria-pressed={active}
+                                  onClick={() => {
+                                    setFollowUpDrafts((prev) => ({
+                                      ...prev,
+                                      [job.id]: {
+                                        ...followDraft,
+                                        status: stage.value,
+                                      },
+                                    }));
+                                    void handleUpdateBucket(
+                                      job,
+                                      {
+                                        followUpStatus: stage.value,
+                                      },
+                                      `Updated "${job.title}" stage to ${stage.label}.`
+                                    );
+                                  }}
+                                  className={`rounded-md border px-2.5 py-1 text-[11px] font-medium ${
+                                    active
+                                      ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                                      : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+                                  }`}
+                                >
+                                  {stage.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
                         <div className="grid grid-cols-1 gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 md:grid-cols-12">
                           <div className="space-y-1 md:col-span-3">
                             <label

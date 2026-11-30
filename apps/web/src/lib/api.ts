@@ -712,6 +712,7 @@ export async function updateApplication(
       shortPitch: payload.shortPitch ?? localMatch.shortPitch,
       emailSubject: payload.emailSubject ?? localMatch.emailSubject,
       emailBody: payload.emailBody ?? localMatch.emailBody,
+      promptChecklist: payload.promptChecklist ?? localMatch.promptChecklist,
       status: nextStatus ?? 'draft_ready',
       statusUpdatedAt: statusChanged
         ? now
@@ -1158,9 +1159,11 @@ export async function updateRadarJob(
         ...pkt,
         status:
           updated.bucket === 'applied'
-            ? updated.followUpStatus === 'follow_up_due'
-              ? ('follow_up_due' as const)
-              : ('applied' as const)
+            ? updated.followUpStatus === 'interviewing'
+              ? ('interview' as const)
+              : updated.followUpStatus === 'follow_up_due'
+                ? ('follow_up_due' as const)
+                : ('applied' as const)
             : pkt.status,
         appliedAt: updated.appliedAt ?? pkt.appliedAt,
         followUpDate: updated.followUpDate ?? pkt.followUpDate,

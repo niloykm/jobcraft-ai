@@ -78,6 +78,46 @@ export type UrlFetchStatus =
 
 export type WorkMode = 'remote' | 'hybrid' | 'onsite' | 'unspecified';
 
+export type EmploymentType =
+  | 'full_time'
+  | 'contract'
+  | 'part_time'
+  | 'freelance'
+  | 'internship'
+  | 'unspecified';
+
+export type SeniorityLevel =
+  | 'junior'
+  | 'mid'
+  | 'senior'
+  | 'lead'
+  | 'unspecified';
+
+export type RoleFamilyOption =
+  | 'full_stack'
+  | 'frontend'
+  | 'backend'
+  | 'ai_automation';
+
+export type FitTier = 'strong' | 'good' | 'partial' | 'stretch';
+
+export interface TransparentMatchBreakdown {
+  fitTier: FitTier;
+  fitLabel: string;
+  whyItFits: string[];
+  whatsMissing: string[];
+  adjacentBridges: Array<{ skill: string; supportedBy: string[] }>;
+  evidenceHighlights: Array<{
+    label: string;
+    source: 'experience' | 'project' | 'github';
+    matchedSkills: string[];
+    url?: string;
+  }>;
+  requiredYearsExperience?: number;
+  verifiedYearsExperience?: number;
+  experienceGapNote?: string;
+}
+
 export interface JobIntakeRequest {
   sourceUrl?: string;
   pastedText?: string;
@@ -106,6 +146,11 @@ export interface ParsedJobPost {
   company: string;
   location: string;
   workMode: WorkMode;
+  employmentType?: EmploymentType;
+  seniority?: SeniorityLevel;
+  roleFamilies?: RoleFamilyOption[];
+  salary?: string;
+  requiredYearsExperience?: number;
   requiredSkills: string[];
   niceToHaveSkills: string[];
   responsibilities: string[];
@@ -218,7 +263,8 @@ export type PacketStatus =
   | 'draft_ready'
   | 'gmail_drafted'
   | 'applied'
-  | 'follow_up_due';
+  | 'follow_up_due'
+  | 'interview';
 
 export type GroundingSourceType =
   | 'resume_summary'
@@ -296,6 +342,7 @@ export interface UpdateApplicationRequest {
   lastGmailDraftUrl?: string;
   lastGmailDraftedAt?: string;
   appliedAt?: string;
+  promptChecklist?: PromptAnswer[];
   packet?: ApplicationPacket;
 }
 
@@ -308,6 +355,10 @@ export interface ApplicationPacket {
   company: string;
   location: string;
   workMode: WorkMode;
+  employmentType?: EmploymentType;
+  seniority?: SeniorityLevel;
+  salary?: string;
+  requiredYearsExperience?: number;
   sourceUrl?: string;
   applicationEmail?: string;
   applicationLink?: string;

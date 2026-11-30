@@ -5,7 +5,11 @@ import {
   buildGroundingProofAndDiff,
   buildInterviewPrepKit,
   buildResumeFilename,
+  buildTransparentMatchBreakdown,
   DEFAULT_RADAR_PREFERENCES,
+  detectEmploymentType,
+  detectRequiredYearsExperience,
+  detectSeniorityLevel,
   extractCandidateNameFromMarkdown,
   markdownToPlainText,
   normalizePacketStatus,
@@ -47,6 +51,7 @@ import {
   LogOut,
   Mail,
   MapPin,
+  MessageSquarePlus,
   MessageSquareText,
   Paperclip,
   Radar,
@@ -61,6 +66,7 @@ import {
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { EntitlementNotice } from '@/components/EntitlementNotice';
+import { MatchBreakdownCard } from '@/components/MatchBreakdownCard';
 import { SegmentedTabs } from '@/components/motion/SegmentedTabs';
 import { PortalQuestionHelper } from '@/components/packets/PortalQuestionHelper';
 import { ResumeDiffInspector } from '@/components/packets/ResumeDiffInspector';
@@ -88,10 +94,13 @@ import {
   requestOpenAuthModal,
   saveActivePacketId,
   saveActivePacketTab,
+  saveRadarPreferences,
   updateApplication,
   updateRadarJob,
 } from '@/lib/api';
 import {
+  formatEmploymentTypeLabel,
+  formatSeniorityLabel,
   formatShortTimestamp,
   formatWorkModeLabel,
   safeHttpHref,
@@ -121,8 +130,10 @@ function slugifyCompany(company: string): string {
 
 function getStatusBadgeClass(status: PacketStatus): string {
   switch (status) {
+    case 'interview':
+      return 'border-[var(--accent-primary)]/35 bg-[var(--accent-soft)] text-[var(--accent-primary)]';
     case 'gmail_drafted':
-      return 'border-[var(--accent-primary)]/30 bg-[var(--accent-soft)] text-[var(--accent-primary)]';
+      return 'border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-primary)]';
     case 'applied':
       return 'border-[var(--success)]/30 bg-[var(--success-bg)] text-[var(--success)]';
     case 'follow_up_due':
@@ -130,6 +141,10 @@ function getStatusBadgeClass(status: PacketStatus): string {
     default:
       return 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]';
   }
+}
+
+function addDaysIsoDate(days: number): string {
+  return new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 }
 
 function formatGroundingSourceLabel(sourceType: GroundingSourceType): string {
@@ -293,6 +308,11 @@ export default function ApplicationPacketsPage() {
   const [draftEmailBody, setDraftEmailBody] = useState('');
   const [draftFollowUpNotes, setDraftFollowUpNotes] = useState('');
   const [draftFollowUpDate, setDraftFollowUpDate] = useState('');
+  const [todayIso, setTodayIso] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTodayIso(new Date().toISOString().slice(0, 10));
+  }, []);
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
@@ -442,6 +462,7 @@ export default function ApplicationPacketsPage() {
       gmail_drafted: 0,
       applied: 0,
       follow_up_due: 0,
+      interview: 0,
     };
     for (const pkt of packets) {
       counts[normalizePacketStatus(pkt.status)] += 1;
@@ -546,6 +567,42 @@ export default function ApplicationPacketsPage() {
       responsibilities: matchedJob?.responsibilities ?? [],
     });
   }, [activePacket, jobs, profile]);
+
+  const activeJobContext = useMemo(
+    () => (activePacket ? jobs.find((j) => j.id === activePacket.jobId) : undefined),
+    [activePacket, jobs]
+  );
+
+  const activeMatchBreakdown = useMemo(() => {
+    if (!activePacket) return null;
+    return buildTransparentMatchBreakdown({
+      profile,
+      jobTitle: activePacket.jobTitle,
+      company: activePacket.company,
+      location: activePacket.location,
+      workMode: activePacket.workMode,
+      employmentType:
+        activePacket.employmentType ??
+        activeJobContext?.employmentType ??
+        (activeJobContext?.rawText
+          ? detectEmploymentType(activeJobContext.title, activeJobContext.rawText)
+          : undefined),
+      seniority:
+        activePacket.seniority ??
+        activeJobContext?.seniority ??
+        (activeJobContext?.rawText
+          ? detectSeniorityLevel(activeJobContext.title, activeJobContext.rawText)
+          : undefined),
+      requiredYearsExperience:
+        activePacket.requiredYearsExperience ??
+        activeJobContext?.requiredYearsExperience ??
+        (activeJobContext?.rawText
+          ? detectRequiredYearsExperience(activeJobContext.rawText)
+          : undefined),
+      rawText: activeJobContext?.rawText,
+      ats: activePacket.ats,
+    });
+  }, [activePacket, activeJobContext, profile]);
 
   const hasUnsavedChanges = Boolean(
     activePacket &&
@@ -1050,6 +1107,36 @@ export default function ApplicationPacketsPage() {
   );
   const safeLastDraftHref = safeHttpHref(activePacket?.lastGmailDraftUrl);
 
+  async function handleSaveRadarPreferences(custom: Partial<RadarPreferences>) {
+    const saved = await saveRadarPreferences(custom);
+    setRadarPrefs(saved);
+  }
+
+  async function handleRemovePromptQa(idxToRemove: number) {
+    if (!activePacket) return;
+    const nextChecklist = activePacket.promptChecklist.filter(
+      (_item, i) => i !== idxToRemove
+    );
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await updateApplication(activePacket.id, {
+        promptChecklist: nextChecklist,
+      });
+      setPackets((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item))
+      );
+      setSaveNotice('Removed screening Q&A entry from packet.');
+      setTimeout(() => setSaveNotice(null), 2000);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to update checklist.'
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function handleRadarGenerateKit(job: RadarJobRecord) {
     const res = await generateRadarJobKit(job.id, job);
     setRadarJobs((prev) =>
@@ -1196,6 +1283,8 @@ export default function ApplicationPacketsPage() {
                 profile={profile}
                 gmailStatus={gmailStatus}
                 minThreshold={radarPrefs.minEligibilityThreshold}
+                preferences={radarPrefs}
+                onSavePreferences={handleSaveRadarPreferences}
                 layoutIdPrefix="packets-tracker"
                 onGenerateKit={handleRadarGenerateKit}
                 onUpdateJob={handleRadarUpdateJob}
@@ -1277,6 +1366,33 @@ export default function ApplicationPacketsPage() {
                     {filteredPackets.length} shown
                   </span>
                 )}
+              </div>
+
+              <div className="grid grid-cols-4 gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 text-center">
+                <div>
+                  <p className="text-[10px] text-[var(--text-muted)]">Ready</p>
+                  <p className="tabular-nums font-mono text-xs font-bold text-[var(--text-primary)]">
+                    {statusCounts.draft_ready + statusCounts.gmail_drafted}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] text-[var(--text-muted)]">Applied</p>
+                  <p className="tabular-nums font-mono text-xs font-bold text-[var(--success)]">
+                    {statusCounts.applied}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] text-[var(--text-muted)]">Follow-Up</p>
+                  <p className="tabular-nums font-mono text-xs font-bold text-[var(--warning)]">
+                    {statusCounts.follow_up_due}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] text-[var(--text-muted)]">Interview</p>
+                  <p className="tabular-nums font-mono text-xs font-bold text-[var(--accent-primary)]">
+                    {statusCounts.interview}
+                  </p>
+                </div>
               </div>
 
               {packets.length > 1 && (
@@ -1412,6 +1528,12 @@ export default function ApplicationPacketsPage() {
                               <span className="tabular-nums font-mono text-[11px] text-[var(--text-muted)]">
                                 Fit {pkt.ats.fitScore}% · ATS {pkt.ats.atsReadinessScore}%
                               </span>
+                              {pkt.followUpDate && (
+                                <span className="tabular-nums inline-flex items-center gap-1 rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                                  <Calendar className="h-2.5 w-2.5" />
+                                  {pkt.followUpDate}
+                                </span>
+                              )}
                             </div>
                           </button>
 
@@ -1513,8 +1635,24 @@ export default function ApplicationPacketsPage() {
                       </span>
                       <span className="inline-flex items-center gap-1">
                         <MapPin className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                        {activePacket.location}
+                        {activePacket.location} · {formatWorkModeLabel(activePacket.workMode)}
                       </span>
+                      {formatEmploymentTypeLabel(activePacket.employmentType) && (
+                        <span className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[10px]">
+                          <Briefcase className="h-3 w-3 text-[var(--text-muted)]" />
+                          {formatEmploymentTypeLabel(activePacket.employmentType)}
+                        </span>
+                      )}
+                      {formatSeniorityLabel(activePacket.seniority) && (
+                        <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[10px]">
+                          {formatSeniorityLabel(activePacket.seniority)}
+                        </span>
+                      )}
+                      {activePacket.salary && (
+                        <span className="tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-primary)]">
+                          {activePacket.salary}
+                        </span>
+                      )}
                       <span className="text-[var(--text-muted)]">
                         Updated{' '}
                         <span className="tabular-nums font-mono">
@@ -1597,6 +1735,15 @@ export default function ApplicationPacketsPage() {
 
                       <button
                         type="button"
+                        onClick={() => setKitTab('checklist')}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
+                      >
+                        <MessageSquarePlus className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                        <span>Custom Q&amp;A</span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() =>
                           downloadTextFile(
                             `${slugifyCompany(activePacket.company)}-packet.md`,
@@ -1622,54 +1769,138 @@ export default function ApplicationPacketsPage() {
                   </div>
                 </div>
 
-                {/* Packet Status Switcher */}
-                <div className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="flex items-center gap-2">
-                    <FileCheck2 className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" />
-                    <span className="text-xs font-semibold text-[var(--text-primary)]">
-                      Application Status
-                    </span>
-                    {updatingStatus && (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-primary)]" />
-                    )}
+                {/* Packet Status Switcher & Pipeline Tracker Bar */}
+                <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
+                  <div className="flex flex-col gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <FileCheck2 className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" />
+                        <span className="text-xs font-semibold text-[var(--text-primary)]">
+                          Application Status
+                        </span>
+                        {updatingStatus && (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-primary)]" />
+                        )}
+                      </div>
+                      {activePacket.appliedAt && (
+                        <span className="tabular-nums rounded bg-[var(--success-bg)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--success)]">
+                          Applied {formatShortTimestamp(activePacket.appliedAt)}
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      role="radiogroup"
+                      aria-label="Packet application status"
+                      className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-1 sm:inline-flex sm:self-start sm:flex-nowrap"
+                    >
+                      {PACKET_STATUS_ORDER.map((statusOption) => {
+                        const active = activeStatus === statusOption;
+                        return (
+                          <button
+                            key={statusOption}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            disabled={updatingStatus}
+                            onClick={() => void handleStatusChange(statusOption)}
+                            className={`relative z-10 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                              active
+                                ? 'text-[var(--text-primary)]'
+                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {active && (
+                              <motion.span
+                                layoutId="packet-status-pill"
+                                transition={{
+                                  type: 'spring',
+                                  stiffness: 400,
+                                  damping: 31,
+                                }}
+                                className="absolute inset-0 -z-10 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xs"
+                              />
+                            )}
+                            {PACKET_STATUS_LABELS[statusOption]}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
-                  <div
-                    role="radiogroup"
-                    aria-label="Packet application status"
-                    className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-1 sm:inline-flex"
-                  >
-                    {PACKET_STATUS_ORDER.map((statusOption) => {
-                      const active = activeStatus === statusOption;
-                      return (
-                        <button
-                          key={statusOption}
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          disabled={updatingStatus}
-                          onClick={() => void handleStatusChange(statusOption)}
-                          className={`relative z-10 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
-                            active
-                              ? 'text-[var(--text-primary)]'
-                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                          }`}
+                  {/* Quick Pipeline Follow-Up Bar */}
+                  <div className="grid grid-cols-1 gap-2 border-t border-[var(--border-subtle)] pt-2.5 sm:grid-cols-12">
+                    <div className="space-y-1 sm:col-span-5">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <label
+                          htmlFor="header-follow-up-date"
+                          className="text-[11px] font-semibold text-[var(--text-muted)]"
                         >
-                          {active && (
-                            <motion.span
-                              layoutId="packet-status-pill"
-                              transition={{
-                                type: 'spring',
-                                stiffness: 400,
-                                damping: 31,
-                              }}
-                              className="absolute inset-0 -z-10 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xs"
-                            />
-                          )}
-                          {PACKET_STATUS_LABELS[statusOption]}
-                        </button>
-                      );
-                    })}
+                          Follow-Up Date
+                        </label>
+                        <div className="flex items-center gap-1">
+                          {todayIso &&
+                            draftFollowUpDate &&
+                            draftFollowUpDate <= todayIso && (
+                              <span className="rounded bg-[var(--warning-bg)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--warning)]">
+                                {draftFollowUpDate < todayIso
+                                  ? 'Overdue'
+                                  : 'Due Today'}
+                              </span>
+                            )}
+                          <button
+                            type="button"
+                            onClick={() => setDraftFollowUpDate(addDaysIsoDate(5))}
+                            className="tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]"
+                          >
+                            +5d
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDraftFollowUpDate(addDaysIsoDate(7))}
+                            className="tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]"
+                          >
+                            +7d
+                          </button>
+                        </div>
+                      </div>
+                      <input
+                        id="header-follow-up-date"
+                        type="date"
+                        value={draftFollowUpDate}
+                        onChange={(e) => setDraftFollowUpDate(e.target.value)}
+                        className="tabular-nums w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+
+                    <div className="space-y-1 sm:col-span-5">
+                      <label
+                        htmlFor="header-follow-up-notes"
+                        className="block text-[11px] font-semibold text-[var(--text-muted)]"
+                      >
+                        Pipeline Note
+                      </label>
+                      <input
+                        id="header-follow-up-notes"
+                        type="text"
+                        value={draftFollowUpNotes}
+                        onChange={(e) => setDraftFollowUpNotes(e.target.value)}
+                        placeholder="Recruiter name, interview slot, portal ID..."
+                        className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                      />
+                    </div>
+
+                    <div className="flex items-end sm:col-span-2">
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void handleSaveEdits()}
+                        className="inline-flex w-full items-center justify-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)] disabled:opacity-60"
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        <span>{saving ? 'Saving...' : 'Save Note'}</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -1735,6 +1966,14 @@ export default function ApplicationPacketsPage() {
                     tone="neutral"
                   />
                 </div>
+
+                {activeMatchBreakdown && (
+                  <MatchBreakdownCard
+                    breakdown={activeMatchBreakdown}
+                    fitScore={activePacket.ats.fitScore}
+                    compact
+                  />
+                )}
 
                 {/* Grounding Proof & Tailoring Diff Summary */}
                 <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
@@ -2531,27 +2770,67 @@ export default function ApplicationPacketsPage() {
                         </p>
                       ) : (
                         <div className="space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="tabular-nums text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                              Saved Screening Q&amp;A ({activePacket.promptChecklist.length})
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void copyValue(
+                                  'chk-all',
+                                  activePacket.promptChecklist
+                                    .map((q) => `Q: ${q.prompt}\nA: ${q.answer}`)
+                                    .join('\n\n')
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
+                            >
+                              {copiedKey === 'chk-all' ? (
+                                <Check className="h-3 w-3 text-[var(--success)]" />
+                              ) : (
+                                <Copy className="h-3 w-3" />
+                              )}
+                              <span>
+                                {copiedKey === 'chk-all'
+                                  ? 'Copied All'
+                                  : 'Copy All Q&A'}
+                              </span>
+                            </button>
+                          </div>
+
                           {activePacket.promptChecklist.map((item, idx) => (
                             <div
                               key={`prompt-${idx}`}
                               className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4"
                             >
-                              <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-start justify-between gap-2">
                                 <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
                                   {item.prompt}
                                 </h3>
-                                <button
-                                  type="button"
-                                  onClick={() => void copyValue(`chk-${idx}`, item.answer)}
-                                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium hover:border-[var(--accent-primary)]"
-                                >
-                                  {copiedKey === `chk-${idx}` ? (
-                                    <Check className="h-3 w-3 text-[var(--success)]" />
-                                  ) : (
-                                    <Copy className="h-3 w-3" />
-                                  )}
-                                  <span>{copiedKey === `chk-${idx}` ? 'Copied' : 'Copy'}</span>
-                                </button>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => void copyValue(`chk-${idx}`, item.answer)}
+                                    className="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium hover:border-[var(--accent-primary)]"
+                                  >
+                                    {copiedKey === `chk-${idx}` ? (
+                                      <Check className="h-3 w-3 text-[var(--success)]" />
+                                    ) : (
+                                      <Copy className="h-3 w-3" />
+                                    )}
+                                    <span>{copiedKey === `chk-${idx}` ? 'Copied' : 'Copy'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() => void handleRemovePromptQa(idx)}
+                                    aria-label={`Remove answer for ${item.prompt}`}
+                                    className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--text-muted)] hover:border-[var(--danger)]/40 hover:text-[var(--danger)] disabled:opacity-60"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
                               </div>
                               <p className="text-sm leading-relaxed text-[var(--text-primary)]">
                                 {item.answer}
@@ -2724,6 +3003,14 @@ export default function ApplicationPacketsPage() {
                             >
                               Mark Follow-Up Due
                             </button>
+                            <button
+                              type="button"
+                              disabled={updatingStatus || activeStatus === 'interview'}
+                              onClick={() => void handleStatusChange('interview')}
+                              className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)] disabled:opacity-50"
+                            >
+                              Mark Interview
+                            </button>
                           </div>
                         </div>
 
@@ -2837,7 +3124,7 @@ export default function ApplicationPacketsPage() {
               ) : (
                 <Paperclip className="h-3.5 w-3.5 shrink-0" />
               )}
-              <span className="truncate">Download PDF &amp; Open Gmail Draft</span>
+              <span className="truncate">PDF &amp; Gmail Draft</span>
             </button>
 
             <button

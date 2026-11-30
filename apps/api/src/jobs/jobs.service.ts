@@ -3,7 +3,12 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { GoogleGenAI } from '@google/genai';
 import {
   analyzeAtsAlignment,
+  detectEmploymentType,
+  detectRequiredYearsExperience,
+  detectRoleFamilies,
+  detectSeniorityLevel,
   extractBestApplicationEmail,
+  extractSalaryInfo,
   extractSkillsFromText,
   isSafeExternalUrl,
   normalizeExternalUrl,
@@ -11,9 +16,12 @@ import {
   resolveBrandConfig,
   resolveModelRoutingConfig,
   type CandidateProfile,
+  type EmploymentType,
   type IntakePlatform,
   type JobIntakeRequest,
   type ParsedJobPost,
+  type RoleFamilyOption,
+  type SeniorityLevel,
   type UrlFetchStatus,
   type WorkMode,
 } from '@jobcraft/shared';
@@ -58,6 +66,11 @@ interface ExtractedFields {
   company: string;
   location: string;
   workMode: WorkMode;
+  employmentType?: EmploymentType;
+  seniority?: SeniorityLevel;
+  roleFamilies?: RoleFamilyOption[];
+  salary?: string;
+  requiredYearsExperience?: number;
   requiredSkills: string[];
   niceToHaveSkills: string[];
   responsibilities: string[];
@@ -209,6 +222,22 @@ export class JobsService {
       company: dto.manualCompany?.trim() || extracted.company,
       location: extracted.location,
       workMode: extracted.workMode,
+      employmentType:
+        extracted.employmentType ??
+        detectEmploymentType(dto.manualTitle?.trim() || extracted.title, combinedText),
+      seniority:
+        extracted.seniority ??
+        detectSeniorityLevel(dto.manualTitle?.trim() || extracted.title, combinedText),
+      roleFamilies:
+        extracted.roleFamilies && extracted.roleFamilies.length > 0
+          ? extracted.roleFamilies
+          : detectRoleFamilies(dto.manualTitle?.trim() || extracted.title, combinedText, [
+              ...extracted.requiredSkills,
+              ...extracted.niceToHaveSkills,
+            ]),
+      salary: extracted.salary ?? extractSalaryInfo(combinedText).salary,
+      requiredYearsExperience:
+        extracted.requiredYearsExperience ?? detectRequiredYearsExperience(combinedText),
       requiredSkills: extracted.requiredSkills,
       niceToHaveSkills: extracted.niceToHaveSkills,
       responsibilities: extracted.responsibilities,
@@ -548,11 +577,22 @@ export class JobsService {
     const applicationInstructions =
       applyLines.length > 0 ? applyLines.slice(0, 3).join(' ') : undefined;
 
+    const finalTitle = title || 'Software Engineer';
+    const salaryInfo = extractSalaryInfo(text);
+
     return {
-      title: title || 'Software Engineer',
+      title: finalTitle,
       company: company || 'Hiring Team',
       location,
       workMode,
+      employmentType: detectEmploymentType(finalTitle, text),
+      seniority: detectSeniorityLevel(finalTitle, text),
+      roleFamilies: detectRoleFamilies(finalTitle, text, [
+        ...requiredSkills,
+        ...niceToHaveSkills,
+      ]),
+      salary: salaryInfo.salary,
+      requiredYearsExperience: detectRequiredYearsExperience(text),
       requiredSkills,
       niceToHaveSkills,
       responsibilities,

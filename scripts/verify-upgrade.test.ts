@@ -8,8 +8,19 @@ import {
   buildFollowUpEmailDraft,
   buildGroundingProofAndDiff,
   buildInterviewPrepKit,
+  buildTransparentMatchBreakdown,
   createEntitlementService,
   DEFAULT_RADAR_PREFERENCES,
+  detectEmploymentType,
+  detectRequiredYearsExperience,
+  detectRoleFamilies,
+  detectSeniorityLevel,
+  EMPTY_RADAR_CLIENT_FILTERS,
+  evaluateRadarFilters,
+  extractSalaryInfo,
+  isJobRemoteBangladeshCompatible,
+  matchesLocationTag,
+  normalizePacketStatus,
   normalizeRadarPreferences,
   registerBillingAdapter,
   resetBillingAdapter,
@@ -19,6 +30,7 @@ import {
   sanitizeResumeMarkdown,
   type CandidateProfile,
   type ParsedJobPost,
+  type RadarJobRecord,
   type UsageEvent,
 } from '@jobcraft/shared';
 import {
@@ -32,11 +44,14 @@ import {
   MAX_NEW_AI_SCORES_PER_SCAN,
 } from '../apps/web/src/lib/server/radar';
 import {
+  getStoredRadarJobById,
   getWorkspaceUsageSummary,
   resetWorkspaceRepository,
   saveStoredJob,
   saveStoredProfile,
+  upsertStoredRadarJob,
 } from '../apps/web/src/lib/server/store';
+import { PATCH as patchApplicationRoute } from '../apps/web/src/app/api/applications/[id]/route';
 import { POST as generatePacketRoute } from '../apps/web/src/app/api/applications/generate/route';
 import { POST as answerPortalQuestionRoute } from '../apps/web/src/app/api/applications/[id]/answer-question/route';
 
@@ -485,4 +500,219 @@ test('Radar preferences clamp auto-draft cap <= 5 and score cache keys invalidat
   const keyB1 = computeCandidateScoreCacheKey(candidate, hashB);
   assert.equal(keyA1, keyA2);
   assert.notEqual(keyA1, keyB1);
+
+  const prefsWithLoc = normalizeRadarPreferences({
+    ...DEFAULT_RADAR_PREFERENCES,
+    locations: ['Bangladesh', 'Worldwide / Remote'],
+    employmentTypes: ['full_time', 'contract'],
+    seniorityLevels: ['mid', 'senior'],
+    roleFamilies: ['full_stack'],
+    techStacks: ['Next.js', 'NestJS'],
+    excludedCompanies: ['Acme Staffing'],
+    savedPresets: [
+      {
+        id: 'p1',
+        name: 'Remote Next.js/NestJS',
+        workModes: ['remote'],
+        employmentTypes: ['full_time', 'contract'],
+        locations: ['Worldwide / Remote'],
+        roleFamilies: ['full_stack'],
+        techStacks: ['Next.js', 'NestJS'],
+        seniorityLevels: ['mid', 'senior'],
+        excludedKeywords: [],
+        excludedCompanies: [],
+        minSalaryUsd: 60000,
+        remoteBangladeshOnly: true,
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  });
+  assert.equal(prefsWithLoc.savedPresets.length, 1);
+  assert.deepEqual(prefsWithLoc.locations, ['Bangladesh', 'Worldwide / Remote']);
+  assert.deepEqual(prefsWithLoc.employmentTypes, ['full_time', 'contract']);
+  assert.notEqual(computeProfileScoreHash(profileA, prefsWithLoc), hashA);
+});
+
+test('metadata detectors and multi-select evaluateRadarFilters handle OR-within, AND-across, and negative exclusions', () => {
+  const dhakaHybridRaw =
+    'Senior Full-Stack Engineer (Hybrid Contract) at Dhaka Tech Studio. Location: Dhaka, Bangladesh. 5+ years of production software engineering experience with TypeScript, Next.js, NestJS, PostgreSQL, and Docker. Compensation: $65,000 - $85,000/yr.';
+  assert.equal(detectEmploymentType('Senior Full-Stack Engineer', dhakaHybridRaw), 'contract');
+  assert.equal(detectSeniorityLevel('Senior Full-Stack Engineer', dhakaHybridRaw), 'senior');
+  assert.equal(detectRequiredYearsExperience(dhakaHybridRaw), 5);
+  assert.ok(detectRoleFamilies('Senior Full-Stack Engineer', dhakaHybridRaw, ['Next.js', 'NestJS']).includes('full_stack'));
+  const sal = extractSalaryInfo(dhakaHybridRaw);
+  assert.equal(sal.minSalaryUsd, 65000);
+  assert.equal(isJobRemoteBangladeshCompatible('Dhaka, Bangladesh', 'hybrid', dhakaHybridRaw), true);
+
+  const bdJob = {
+    title: 'Senior Full-Stack Engineer',
+    company: 'Dhaka Tech Studio',
+    location: 'Dhaka, Bangladesh',
+    workMode: 'hybrid' as const,
+    rawText: dhakaHybridRaw,
+    requiredSkills: ['TypeScript', 'Next.js', 'NestJS', 'PostgreSQL'],
+    niceToHaveSkills: ['Docker'],
+  };
+
+  const remoteWorldwideJob = {
+    title: 'Mid Full-Stack Developer',
+    company: 'OrbitStack Labs',
+    location: 'Remote (Worldwide)',
+    workMode: 'remote' as const,
+    rawText:
+      'Full-time remote role worldwide (APAC / UTC+0 to UTC+8 overlap welcome). Build React, Next.js, Node.js, and TypeScript applications. Compensation: $80k - $105k.',
+    requiredSkills: ['React', 'Next.js', 'Node.js', 'TypeScript'],
+    niceToHaveSkills: [],
+  };
+
+  const usOnlyWordpressJob = {
+    title: 'Junior WordPress Engineer',
+    company: 'Legacy Staffing Agency',
+    location: 'Remote (US Only)',
+    workMode: 'remote' as const,
+    rawText:
+      'US only full-time WordPress and PHP developer role. Must be located in the United States. $45,000/yr.',
+    requiredSkills: ['PHP'],
+    niceToHaveSkills: [],
+  };
+
+  assert.equal(matchesLocationTag(bdJob, 'Dhaka'), true);
+  assert.equal(matchesLocationTag(bdJob, 'Bangladesh'), true);
+  assert.equal(matchesLocationTag(remoteWorldwideJob, 'Worldwide / Remote'), true);
+  assert.equal(isJobRemoteBangladeshCompatible(remoteWorldwideJob.location, remoteWorldwideJob.workMode, remoteWorldwideJob.rawText), true);
+  assert.equal(isJobRemoteBangladeshCompatible(usOnlyWordpressJob.location, usOnlyWordpressJob.workMode, usOnlyWordpressJob.rawText), false);
+
+  // Multi-select OR within WorkMode + EmploymentType + Locations + Stacks
+  const multiFilter = {
+    ...EMPTY_RADAR_CLIENT_FILTERS,
+    workModes: ['remote' as const, 'hybrid' as const],
+    employmentTypes: ['full_time' as const, 'contract' as const],
+    locations: ['Bangladesh', 'Worldwide / Remote'],
+    techStacks: ['Next.js', 'Docker'],
+    excludedKeywords: ['WordPress'],
+    excludedCompanies: ['Legacy Staffing'],
+    minSalaryUsd: 60000,
+    remoteBangladeshOnly: true,
+  };
+
+  const bdEval = evaluateRadarFilters(bdJob, multiFilter, { mode: 'live' });
+  assert.equal(bdEval.passed, true);
+  assert.ok(bdEval.matchedFilters.length >= 4);
+
+  const wwEval = evaluateRadarFilters(remoteWorldwideJob, multiFilter, { mode: 'live' });
+  assert.equal(wwEval.passed, true);
+
+  const usEval = evaluateRadarFilters(usOnlyWordpressJob, multiFilter, { mode: 'live' });
+  assert.equal(usEval.passed, false);
+  assert.ok(usEval.excludedKeywordHits.includes('WordPress'));
+  assert.ok(usEval.excludedCompanyHits.includes('Legacy Staffing'));
+});
+
+test('buildTransparentMatchBreakdown and 5-stage PacketStatus interview sync stay strictly grounded', async () => {
+  assert.equal(normalizePacketStatus('interview'), 'interview');
+  assert.equal(normalizePacketStatus('interviewing'), 'interview');
+  assert.equal(normalizePacketStatus('ready'), 'draft_ready');
+
+  const profile = createSampleProfile();
+  const job = createSampleJob();
+  const breakdown = buildTransparentMatchBreakdown({
+    profile,
+    jobTitle: job.title,
+    company: job.company,
+    location: job.location,
+    workMode: job.workMode,
+    requiredYearsExperience: 6,
+    rawText: `${job.rawText} Requires 6+ years of production software engineering experience.`,
+    ats: {
+      fitScore: 81,
+      atsReadinessScore: 84,
+      matchedSkills: ['TypeScript', 'Next.js', 'NestJS', 'PostgreSQL', 'Docker'],
+      adjacentSkills: ['AWS'],
+      missingRequiredSkills: ['Kubernetes'],
+      missingNiceToHaveSkills: ['Terraform'],
+      formattingNotes: [],
+    },
+  });
+
+  assert.equal(breakdown.fitTier, 'strong');
+  assert.equal(breakdown.fitLabel, 'Strong Fit');
+  assert.ok(breakdown.whyItFits.some((line) => line.includes('TypeScript')));
+  assert.ok(breakdown.whatsMissing.some((line) => line.includes('Kubernetes')));
+  assert.ok(breakdown.experienceGapNote?.includes('6+ years'));
+  assert.ok(breakdown.evidenceHighlights.some((h) => h.label.includes('jobcraft-ai')));
+
+  await withIsolatedStore({ ENTITLEMENT_MODE: 'open' }, async () => {
+    const workspaceKey = 'default';
+    saveStoredProfile(profile, workspaceKey);
+    saveStoredJob(job, workspaceKey);
+
+    const packet = await generateApplicationPacket(
+      { jobId: job.id, profile },
+      workspaceKey,
+      { skipAi: true }
+    );
+
+    const radarJob: RadarJobRecord = {
+      id: 'radar-int-1',
+      fingerprint: 'queued:int-1',
+      source: 'queued_jd',
+      sourceLabel: 'Queued JD',
+      title: job.title,
+      company: job.company,
+      location: job.location,
+      workMode: job.workMode,
+      discoveredAt: new Date().toISOString(),
+      scannedAt: new Date().toISOString(),
+      rawText: job.rawText,
+      requiredSkills: job.requiredSkills,
+      niceToHaveSkills: job.niceToHaveSkills,
+      responsibilities: job.responsibilities,
+      bucket: 'eligible',
+      actionStatus: 'portal_action_ready',
+      packetId: packet.id,
+      score: {
+        eligibilityScore: 81,
+        atsReadinessScore: 84,
+        scoringMode: 'deterministic',
+        matchedSkills: ['TypeScript', 'Next.js'],
+        adjacentSkills: [],
+        missingRequiredSkills: ['Kubernetes'],
+        missingNiceToHaveSkills: [],
+        matchedKeywords: ['Full-Stack'],
+        excludedHits: [],
+        workModeMatched: true,
+        matchReasons: [],
+        filterReasons: [],
+      },
+    };
+    upsertStoredRadarJob(radarJob, workspaceKey);
+
+    const patchReq = new Request(`http://localhost:3000/api/applications/${packet.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        status: 'interview',
+        followUpDate: '2026-12-10',
+        followUpNotes: 'Technical panel scheduled',
+        promptChecklist: [
+          { prompt: 'Why Acme Cloud?', answer: 'Aligned with Next.js & NestJS stack.' },
+        ],
+      }),
+    });
+    const res = await patchApplicationRoute(patchReq, {
+      params: Promise.resolve({ id: packet.id }),
+    });
+    assert.equal(res.status, 200);
+    const updatedPacket = (await res.json()) as {
+      status: string;
+      promptChecklist: Array<{ prompt: string }>;
+    };
+    assert.equal(updatedPacket.status, 'interview');
+    assert.equal(updatedPacket.promptChecklist.length, 1);
+
+    const syncedRadar = getStoredRadarJobById('radar-int-1', workspaceKey);
+    assert.equal(syncedRadar?.bucket, 'applied');
+    assert.equal(syncedRadar?.followUpStatus, 'interviewing');
+    assert.equal(syncedRadar?.followUpDate, '2026-12-10');
+  });
 });

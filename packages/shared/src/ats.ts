@@ -1,9 +1,14 @@
 import type {
   AtsMatchBreakdown,
   CandidateProfile,
+  EmploymentType,
+  FitTier,
+  SeniorityLevel,
+  TransparentMatchBreakdown,
   VerifiedEducation,
   VerifiedExperience,
   VerifiedProject,
+  WorkMode,
 } from './types';
 
 interface SkillDefinition {
@@ -508,6 +513,313 @@ export function analyzeAtsAlignment(
     missingRequiredSkills,
     missingNiceToHaveSkills,
     formattingNotes,
+  };
+}
+
+export function getSkillAdjacentList(skill: string): string[] {
+  const def = CANONICAL_LOOKUP.get(skill.trim().toLowerCase());
+  return def?.adjacent ? [...def.adjacent] : [];
+}
+
+export function getFitTier(score: number): { tier: FitTier; label: string } {
+  if (score >= 80) return { tier: 'strong', label: 'Strong Fit' };
+  if (score >= 65) return { tier: 'good', label: 'Good Fit' };
+  if (score >= 45) return { tier: 'partial', label: 'Partial Fit' };
+  return { tier: 'stretch', label: 'Stretch Fit' };
+}
+
+export function detectRequiredYearsExperience(text: string): number | undefined {
+  if (!text || !text.trim()) return undefined;
+  const regex =
+    /\b(\d{1,2})\+?\s*(?:to|-|–|—)?\s*(?:\d{1,2})?\s*\+?\s*years?(?:\s+of)?(?:\s+(?:professional|production|commercial|relevant|hands-on|industry|practical|software|engineering|development|full[\s-]?stack|front[\s-]?end|back[\s-]?end))*\s+(?:experience|in\s+software|in\s+web|building|developing|engineering)\b/gi;
+
+  let minYears: number | undefined;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    const val = Number(match[1]);
+    if (Number.isInteger(val) && val >= 1 && val <= 15) {
+      if (minYears === undefined || val < minYears) {
+        minYears = val;
+      }
+    }
+  }
+  return minYears;
+}
+
+const MONTH_INDEX: Record<string, number> = {
+  jan: 0,
+  feb: 1,
+  mar: 2,
+  apr: 3,
+  may: 4,
+  jun: 5,
+  jul: 6,
+  aug: 7,
+  sep: 8,
+  sept: 8,
+  oct: 9,
+  nov: 10,
+  dec: 11,
+};
+
+function parseYearMonthToken(
+  rawMonth: string | undefined,
+  rawYear: string | undefined,
+  defaultMonth: number
+): number | null {
+  if (!rawYear) return null;
+  const year = Number(rawYear);
+  if (!Number.isInteger(year) || year < 1970 || year > 2100) return null;
+  const monthKey = rawMonth?.toLowerCase().replace(/\.$/, '');
+  const month = monthKey && monthKey in MONTH_INDEX ? MONTH_INDEX[monthKey]! : defaultMonth;
+  return year * 12 + month;
+}
+
+export function estimateCandidateYearsExperience(
+  profile?: CandidateProfile | null,
+  referenceDate = new Date()
+): number | undefined {
+  if (!profile || profile.experiences.length === 0) return undefined;
+
+  const nowMonths =
+    referenceDate.getUTCFullYear() * 12 + referenceDate.getUTCMonth();
+  const intervals: Array<[number, number]> = [];
+  const rangeRe =
+    /\b(?:(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?((?:19|20)\d{2})\s*[–—-]\s*(?:(?:(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+)?((?:19|20)\d{2})|(present|current|now|ongoing))\b/gi;
+
+  for (const exp of profile.experiences) {
+    if (!exp.period) continue;
+    rangeRe.lastIndex = 0;
+    const match = rangeRe.exec(exp.period);
+    if (!match) continue;
+
+    const start = parseYearMonthToken(match[1], match[2], 0);
+    let end: number | null = null;
+    if (match[5]) {
+      end = nowMonths;
+    } else if (match[4]) {
+      end = parseYearMonthToken(match[3], match[4], 11) ?? null;
+      if (end !== null) end += 1;
+    }
+
+    if (start !== null && end !== null && end >= start) {
+      intervals.push([start, Math.max(start + 1, end)]);
+    }
+  }
+
+  if (intervals.length === 0) return undefined;
+
+  intervals.sort((a, b) => a[0] - b[0]);
+  const merged: Array<[number, number]> = [intervals[0]!];
+  for (let i = 1; i < intervals.length; i += 1) {
+    const cur = intervals[i]!;
+    const last = merged[merged.length - 1]!;
+    if (cur[0] <= last[1]) {
+      last[1] = Math.max(last[1], cur[1]);
+    } else {
+      merged.push(cur);
+    }
+  }
+
+  const totalMonths = merged.reduce((sum, [s, e]) => sum + Math.max(1, e - s), 0);
+  return Math.round((totalMonths / 12) * 10) / 10;
+}
+
+export interface BuildTransparentMatchInput {
+  profile?: CandidateProfile | null;
+  jobTitle: string;
+  company?: string;
+  location?: string;
+  workMode?: WorkMode;
+  employmentType?: EmploymentType;
+  seniority?: SeniorityLevel;
+  requiredYearsExperience?: number;
+  rawText?: string;
+  matchedFilters?: string[];
+  ats: AtsMatchBreakdown;
+}
+
+export function buildTransparentMatchBreakdown(
+  input: BuildTransparentMatchInput
+): TransparentMatchBreakdown {
+  const {
+    profile,
+    jobTitle,
+    workMode,
+    requiredYearsExperience: explicitYears,
+    rawText,
+    matchedFilters = [],
+    ats,
+  } = input;
+
+  const { tier: fitTier, label: fitLabel } = getFitTier(ats.fitScore);
+  const verifiedSkillsSet = new Set<string>();
+  if (profile) {
+    for (const s of profile.skills) {
+      const norm = normalizeSkillName(s);
+      if (norm) verifiedSkillsSet.add(norm);
+    }
+    const corpus = [
+      profile.summary,
+      ...profile.experiences.flatMap((e) => [e.role, ...e.bullets]),
+      ...profile.projects.flatMap((p) => [
+        p.name,
+        p.description,
+        ...p.technologies,
+        ...p.highlights,
+      ]),
+    ].join('\n');
+    for (const s of extractSkillsFromText(corpus)) {
+      verifiedSkillsSet.add(s);
+    }
+  }
+
+  const adjacentBridges = ats.adjacentSkills.map((skill) => {
+    const supportedBy = getSkillAdjacentList(skill).filter((adj) =>
+      verifiedSkillsSet.has(adj)
+    );
+    return {
+      skill,
+      supportedBy: supportedBy.length > 0 ? supportedBy : ats.matchedSkills.slice(0, 2),
+    };
+  });
+
+  const matchedLower = new Set(ats.matchedSkills.map((s) => s.toLowerCase()));
+  const evidenceHighlights: TransparentMatchBreakdown['evidenceHighlights'] = [];
+
+  if (profile) {
+    const rankedExp = [...profile.experiences]
+      .map((exp) => {
+        const hay = `${exp.role} ${exp.bullets.join(' ')}`.toLowerCase();
+        const hits = ats.matchedSkills.filter((s) => hay.includes(s.toLowerCase()));
+        const cleanRole = stripTrailingPlaceholderCompany(exp.role);
+        const cleanCompany = isPlaceholderCompany(exp.company) ? '' : exp.company;
+        return {
+          label: cleanCompany ? `${cleanRole} — ${cleanCompany}` : cleanRole,
+          source: 'experience' as const,
+          matchedSkills: hits,
+        };
+      })
+      .filter((item) => item.matchedSkills.length > 0)
+      .sort((a, b) => b.matchedSkills.length - a.matchedSkills.length);
+
+    const rankedProj = [...profile.projects]
+      .map((proj) => {
+        const hay = `${proj.name} ${proj.description} ${proj.technologies.join(' ')} ${proj.highlights.join(' ')}`.toLowerCase();
+        const hits = Array.from(
+          new Set([
+            ...proj.technologies.filter((t) => matchedLower.has(t.toLowerCase())),
+            ...ats.matchedSkills.filter((s) => hay.includes(s.toLowerCase())),
+          ])
+        );
+        return {
+          label: proj.name,
+          source:
+            proj.source === 'github' || proj.source === 'merged'
+              ? ('github' as const)
+              : ('project' as const),
+          matchedSkills: hits,
+          url: proj.url,
+        };
+      })
+      .filter((item) => item.matchedSkills.length > 0)
+      .sort((a, b) => b.matchedSkills.length - a.matchedSkills.length);
+
+    evidenceHighlights.push(...rankedExp.slice(0, 2), ...rankedProj.slice(0, 2));
+  }
+
+  const requiredYearsExperience =
+    explicitYears ?? (rawText ? detectRequiredYearsExperience(rawText) : undefined);
+  const verifiedYearsExperience = estimateCandidateYearsExperience(profile);
+
+  let experienceGapNote: string | undefined;
+  if (requiredYearsExperience !== undefined) {
+    if (verifiedYearsExperience !== undefined) {
+      if (verifiedYearsExperience + 0.5 < requiredYearsExperience) {
+        experienceGapNote = `Role asks for ${requiredYearsExperience}+ years; verified resume timeline shows ~${verifiedYearsExperience} years.`;
+      }
+    } else {
+      experienceGapNote = `Role asks for ${requiredYearsExperience}+ years; verify exact timeline coverage against your experience entries.`;
+    }
+  }
+
+  const whyItFits: string[] = [];
+  if (ats.matchedSkills.length > 0) {
+    whyItFits.push(
+      `Verified stack match (${ats.matchedSkills.length}): ${ats.matchedSkills
+        .slice(0, 6)
+        .join(', ')}.`
+    );
+  }
+  if (evidenceHighlights.length > 0) {
+    whyItFits.push(
+      `Backed by verified ${evidenceHighlights
+        .slice(0, 2)
+        .map((e) => e.label)
+        .join(' & ')}.`
+    );
+  }
+  if (adjacentBridges.length > 0) {
+    whyItFits.push(
+      `Transferable coverage for ${adjacentBridges
+        .slice(0, 3)
+        .map((b) =>
+          b.supportedBy.length > 0
+            ? `${b.skill} (via ${b.supportedBy.slice(0, 2).join(', ')})`
+            : b.skill
+        )
+        .join('; ')}.`
+    );
+  }
+  if (matchedFilters.length > 0) {
+    whyItFits.push(`Matches active search filters: ${matchedFilters.join(' · ')}.`);
+  } else if (workMode && workMode !== 'unspecified') {
+    whyItFits.push(`Work arrangement: ${workMode} role matching ${jobTitle}.`);
+  }
+  if (
+    requiredYearsExperience !== undefined &&
+    verifiedYearsExperience !== undefined &&
+    verifiedYearsExperience + 0.5 >= requiredYearsExperience
+  ) {
+    whyItFits.push(
+      `Verified experience (~${verifiedYearsExperience} yrs) meets the ${requiredYearsExperience}+ year requirement.`
+    );
+  }
+
+  const whatsMissing: string[] = [];
+  if (ats.missingRequiredSkills.length > 0) {
+    whatsMissing.push(
+      `Missing required skills (excluded from tailored CV): ${ats.missingRequiredSkills
+        .slice(0, 6)
+        .join(', ')}.`
+    );
+  }
+  if (ats.missingNiceToHaveSkills.length > 0) {
+    whatsMissing.push(
+      `Optional nice-to-have skills not verified: ${ats.missingNiceToHaveSkills
+        .slice(0, 4)
+        .join(', ')}.`
+    );
+  }
+  if (experienceGapNote) {
+    whatsMissing.push(experienceGapNote);
+  }
+  if (ats.matchedSkills.length === 0) {
+    whatsMissing.push(
+      'No direct verified skill overlap detected yet — check Candidate Grounding or job requirements.'
+    );
+  }
+
+  return {
+    fitTier,
+    fitLabel,
+    whyItFits,
+    whatsMissing,
+    adjacentBridges,
+    evidenceHighlights: evidenceHighlights.slice(0, 4),
+    requiredYearsExperience,
+    verifiedYearsExperience,
+    experienceGapNote,
   };
 }
 
