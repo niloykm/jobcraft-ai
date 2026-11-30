@@ -3,6 +3,8 @@ import {
   markdownToPlainText,
   normalizePacketStatus,
   normalizeRadarPreferences,
+  type AnswerPortalQuestionRequest,
+  type AnswerPortalQuestionResponse,
   type ApplicationPacket,
   type AuthSessionState,
   type CandidateProfile,
@@ -739,6 +741,37 @@ export async function updateApplication(
     emitWorkspaceUpdate();
     return updatedLocal;
   }
+}
+
+export async function answerPortalQuestion(
+  packetId: string,
+  payload: AnswerPortalQuestionRequest
+): Promise<AnswerPortalQuestionResponse> {
+  const existing = readLocal<ApplicationPacket[]>('applications', []);
+  const localMatch = existing.find((a) => a.id === packetId);
+  const cachedProfile = readLocal<CandidateProfile | null>('profile', null);
+
+  const result = await requestJson<AnswerPortalQuestionResponse>(
+    `/api/applications/${encodeURIComponent(packetId)}/answer-question`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        ...payload,
+        packet: payload.packet ?? localMatch,
+        profile: payload.profile ?? cachedProfile ?? undefined,
+      }),
+      timeoutMs: 15000,
+    }
+  );
+
+  if (result.packet) {
+    const nextList = existing.some((a) => a.id === packetId)
+      ? existing.map((a) => (a.id === packetId ? result.packet! : a))
+      : [result.packet, ...existing];
+    writeLocal('applications', nextList);
+    emitWorkspaceUpdate();
+  }
+  return result;
 }
 
 export async function fetchGmailStatus(): Promise<GmailConnectionStatus> {

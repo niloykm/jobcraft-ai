@@ -5,7 +5,10 @@ import {
   getRequestOrigin,
   resolveRequestSession,
 } from '@/lib/server/auth';
-import { enforcePacketGenerationGate } from '@/lib/server/entitlements';
+import {
+  enforcePacketGenerationGate,
+  recordEntitlementUsage,
+} from '@/lib/server/entitlements';
 import { generateKitForRadarJob } from '@/lib/server/radar';
 import { getStoredApplications } from '@/lib/server/store';
 
@@ -32,7 +35,14 @@ export async function POST(
       createGmailDraft?: boolean;
     };
     const { job, packet, cookies } = await generateKitForRadarJob(req, id, body);
-    const res = NextResponse.json({ job, packet });
+    await recordEntitlementUsage(req, 'packet_generate', {
+      radarJobId: id,
+      packetId: packet.id,
+    });
+    const res = NextResponse.json(
+      { job, packet },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
     applyCookieMutations(res, origin, cookies);
     return res;
   } catch (error) {

@@ -22,7 +22,11 @@ import type {
 } from '@jobcraft/shared';
 import type { Response } from 'express';
 import { AuthService, readSessionFromHeaders } from '../auth/auth.service';
-import { assertApiEntitlement, assertCanGeneratePacket } from '../common/entitlements';
+import {
+  assertApiEntitlement,
+  assertCanGeneratePacket,
+  recordApiEntitlementUsage,
+} from '../common/entitlements';
 import { StorageService } from '../storage/storage.service';
 import {
   CreateRadarDigestDto,
@@ -86,9 +90,16 @@ export class RadarController {
     @Body() dto: RadarScanDto,
     @Res({ passthrough: true }) res: Response
   ): Promise<RadarScanResponse> {
+    res.setHeader('Cache-Control', 'no-store');
     await assertApiEntitlement(headers, 'radar_scan');
     const result = await this.radarService.scan(headers, dto);
-    this.authService.applyCookies(res, result.cookies);
+    this.authService.applyCookies(res, result.cookies, headers);
+    await recordApiEntitlementUsage(
+      headers,
+      'radar_scan',
+      (ev) => this.storage.recordUsage(ev.workspaceKey, ev),
+      { evaluated: result.response.summary.totalEvaluated }
+    );
     return result.response;
   }
 
@@ -109,13 +120,20 @@ export class RadarController {
     @Body() dto: GenerateRadarJobKitDto,
     @Res({ passthrough: true }) res: Response
   ): Promise<{ job: RadarJobRecord; packet: ApplicationPacket }> {
+    res.setHeader('Cache-Control', 'no-store');
     const { workspaceKey } = readSessionFromHeaders(headers);
     await assertCanGeneratePacket(headers, {
       currentPacketCount: this.storage.getApplications(workspaceKey).length,
       jobId: id,
     });
     const result = await this.radarService.generateKitForJob(headers, id, dto);
-    this.authService.applyCookies(res, result.cookies);
+    this.authService.applyCookies(res, result.cookies, headers);
+    await recordApiEntitlementUsage(
+      headers,
+      'packet_generate',
+      (ev) => this.storage.recordUsage(ev.workspaceKey, ev),
+      { packetId: result.packet.id, radarJobId: id }
+    );
     return { job: result.job, packet: result.packet };
   }
 

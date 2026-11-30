@@ -1,5 +1,6 @@
 import { sanitizeResumeMarkdown } from '@jobcraft/shared';
 import { PDFDocument, StandardFonts, rgb, type PDFFont } from 'pdf-lib';
+import { brandConfig } from './brand';
 
 const PAGE_WIDTH = 612;
 const PAGE_HEIGHT = 792;
@@ -108,8 +109,8 @@ export async function buildAtsResumePdfBytes(
   if (metadata?.subject) {
     pdfDoc.setSubject(sanitizeForWinAnsi(metadata.subject));
   }
-  pdfDoc.setCreator('JobCraft ATS');
-  pdfDoc.setProducer('JobCraft ATS PDF Generator');
+  pdfDoc.setCreator(brandConfig.productName);
+  pdfDoc.setProducer(`${brandConfig.productName} PDF Generator`);
 
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);

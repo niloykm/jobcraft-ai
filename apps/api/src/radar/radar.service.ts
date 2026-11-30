@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { GoogleGenAI } from '@google/genai';
 import {
@@ -13,6 +13,7 @@ import {
   parseLeverJobs,
   parseRemotiveJobs,
   resolveBrandConfig,
+  resolveModelRoutingConfig,
   sanitizeResumeMarkdown,
   type ApplicationPacket,
   type CandidateProfile,
@@ -38,6 +39,43 @@ import { GmailService } from '../gmail/gmail.service';
 import { JobsService } from '../jobs/jobs.service';
 import { DEFAULT_WORKSPACE_KEY, StorageService } from '../storage/storage.service';
 import { buildSimpleAtsPdfBase64 } from './radar-pdf';
+
+const MAX_NEW_AI_SCORES_PER_SCAN = 5;
+
+function computeApiProfileScoreHash(
+  profile: CandidateProfile,
+  preferences: RadarPreferences
+): string {
+  const payload = {
+    skills: profile.skills.slice(0, 60),
+    expRoles: profile.experiences
+      .slice(0, 6)
+      .map((e) => `${e.role}:${e.bullets.length}`),
+    projects: profile.projects
+      .slice(0, 10)
+      .map((p) => `${p.name}:${p.technologies.slice(0, 6).join(',')}`),
+    targetKeywords: preferences.targetKeywords,
+    excludedKeywords: preferences.excludedKeywords,
+    workModes: preferences.workModes,
+    threshold: preferences.minEligibilityThreshold,
+  };
+  return createHash('sha256')
+    .update(JSON.stringify(payload))
+    .digest('hex')
+    .slice(0, 20);
+}
+
+function computeApiCandidateScoreCacheKey(
+  candidate: RadarCandidateJob,
+  profileHash: string
+): string {
+  return createHash('sha256')
+    .update(
+      `${candidate.fingerprint}:${candidate.rawText.slice(0, 1000)}:${profileHash}`
+    )
+    .digest('hex')
+    .slice(0, 24);
+}
 
 interface GeminiBatchScoreItem {
   fingerprint?: string;
@@ -335,7 +373,7 @@ export class RadarService {
     modelUsed?: string;
   }> {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
-    const model = process.env.GEMINI_RADAR_MODEL?.trim() || 'gemini-4-hydrogen';
+    const { radarModel: model } = resolveModelRoutingConfig(process.env);
     const scoresByFingerprint = new Map<string, Partial<RadarScoreDetails>>();
 
     if (!apiKey || shortlist.length === 0) {
@@ -361,7 +399,9 @@ export class RadarService {
         })),
       };
 
-      const jobsPayload = shortlist.slice(0, 12).map(({ candidate, deterministic }) => ({
+      const jobsPayload = shortlist
+        .slice(0, MAX_NEW_AI_SCORES_PER_SCAN)
+        .map(({ candidate, deterministic }) => ({
         fingerprint: candidate.fingerprint,
         title: candidate.title,
         company: candidate.company,
@@ -630,15 +670,46 @@ export class RadarService {
     ];
 
     const evaluationBatch = [...queuedEval, ...selectedFeedEval];
-    const shortlistForAi = evaluationBatch
-      .filter(
-        (item) =>
-          item.deterministic.score.excludedHits.length === 0 &&
-          item.deterministic.score.workModeMatched &&
-          (item.deterministic.score.matchedSkills.length > 0 ||
-            item.deterministic.score.matchedKeywords.length > 0)
-      )
-      .slice(0, 12);
+    const profileHash = computeApiProfileScoreHash(profile, preferences);
+    const eligibleCandidatesForAi = evaluationBatch.filter(
+      (item) =>
+        item.deterministic.score.excludedHits.length === 0 &&
+        item.deterministic.score.workModeMatched &&
+        (item.deterministic.score.matchedSkills.length > 0 ||
+          item.deterministic.score.matchedKeywords.length > 0)
+    );
+
+    const cachedScoresMap = new Map<string, RadarScoreDetails>();
+    const uncachedForAi: typeof eligibleCandidatesForAi = [];
+
+    for (const item of eligibleCandidatesForAi) {
+      const prev = existingMap.get(item.candidate.fingerprint);
+      const cacheKey = computeApiCandidateScoreCacheKey(
+        item.candidate,
+        profileHash
+      );
+      if (
+        prev &&
+        prev.scoreCacheKey === cacheKey &&
+        prev.score.scoringMode === 'gemini'
+      ) {
+        cachedScoresMap.set(item.candidate.fingerprint, prev.score);
+      } else {
+        uncachedForAi.push(item);
+      }
+    }
+
+    const cachedScoresReused = cachedScoresMap.size;
+    const shortlistForAi = uncachedForAi.slice(0, MAX_NEW_AI_SCORES_PER_SCAN);
+    const batchLimitedCount = Math.max(
+      0,
+      uncachedForAi.length - shortlistForAi.length
+    );
+    if (batchLimitedCount > 0 && process.env.GEMINI_API_KEY?.trim()) {
+      warnings.push(
+        `AI scoring was bounded to ${shortlistForAi.length} new role(s) this run (${batchLimitedCount} additional match(es) scored deterministically; scan again to refine more).`
+      );
+    }
 
     const geminiResult = await this.scoreShortlistWithGemini(
       profile,
@@ -653,14 +724,23 @@ export class RadarService {
     for (const item of evaluationBatch) {
       const { candidate, deterministic } = item;
       const prev = nextJobsMap.get(candidate.fingerprint);
-      const aiOverride = geminiResult.scoresByFingerprint.get(candidate.fingerprint);
+      const scoreCacheKey = computeApiCandidateScoreCacheKey(
+        candidate,
+        profileHash
+      );
+      const cachedScore = cachedScoresMap.get(candidate.fingerprint);
+      const aiOverride =
+        cachedScore ??
+        geminiResult.scoresByFingerprint.get(candidate.fingerprint);
 
       const hasZeroOverlap =
         deterministic.score.matchedSkills.length === 0 &&
         deterministic.score.matchedKeywords.length === 0;
 
       let finalScoreVal = deterministic.score.eligibilityScore;
-      if (
+      if (cachedScore) {
+        finalScoreVal = cachedScore.eligibilityScore;
+      } else if (
         aiOverride?.eligibilityScore !== undefined &&
         !hasZeroOverlap &&
         deterministic.score.excludedHits.length === 0
@@ -766,6 +846,7 @@ export class RadarService {
         bucket: finalBucket,
         actionStatus,
         score,
+        scoreCacheKey,
         packetId: prev?.packetId,
         resumeSnapshotMarkdown: prev?.resumeSnapshotMarkdown,
         resumePdfFilename: prev?.resumePdfFilename,
@@ -973,10 +1054,14 @@ export class RadarService {
       workspaceKey
     );
 
+    const effectiveModelUsed =
+      geminiResult.modelUsed ??
+      Array.from(cachedScoresMap.values()).find((s) => s.modelUsed)?.modelUsed;
+
     const summary: RadarScanSummary = {
       scannedAt: now,
-      scoringMode: geminiResult.modelUsed ? 'gemini' : 'deterministic',
-      modelUsed: geminiResult.modelUsed,
+      scoringMode: effectiveModelUsed ? 'gemini' : 'deterministic',
+      modelUsed: effectiveModelUsed,
       totalDiscovered: allCandidates.length,
       totalEvaluated: evaluationBatch.length,
       eligibleCount: persistedJobs.filter((j) => j.bucket === 'eligible').length,
@@ -987,6 +1072,8 @@ export class RadarService {
       autoCreatedGmailDrafts,
       portalReadyCount,
       highMatchAlertsCreated: newNotifications.length,
+      cachedScoresReused,
+      batchLimitedCount,
       sourceStats,
       warnings: Array.from(new Set(warnings)),
     };

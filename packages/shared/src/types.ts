@@ -120,6 +120,39 @@ export interface ParsedJobPost {
 export interface PromptAnswer {
   prompt: string;
   answer: string;
+  evidenceUsed?: GroundingEvidenceRef[];
+  answeredAt?: string;
+}
+
+export interface BulletGroundingRef {
+  id: string;
+  section: 'Experience' | 'Projects';
+  heading: string;
+  bullet: string;
+  sourceId: string;
+  sourceType: 'resume_experience' | 'resume_project' | 'github_repo';
+  sourceLabel: string;
+  url?: string;
+  matchedSkills: string[];
+  prioritized?: boolean;
+}
+
+export interface AnswerPortalQuestionRequest {
+  question: string;
+  tone?: 'concise' | 'detailed';
+  maxWords?: number;
+  packet?: ApplicationPacket;
+  profile?: CandidateProfile;
+}
+
+export interface AnswerPortalQuestionResponse {
+  question: string;
+  answer: string;
+  evidenceUsed: GroundingEvidenceRef[];
+  wordCount: number;
+  answeredAt: string;
+  mode: 'gemini' | 'grounded';
+  packet?: ApplicationPacket;
 }
 
 export type AuthMethod = 'google' | 'email_otp';
@@ -298,6 +331,7 @@ export interface ApplicationPacket {
   lastGmailDraftUrl?: string;
   lastGmailDraftedAt?: string;
   groundingProof?: SectionGroundingProof[];
+  bulletGrounding?: BulletGroundingRef[];
   diffSummary?: TailoringDiffSummary;
   interviewPrep?: InterviewPrepKit;
   radarJobId?: string;

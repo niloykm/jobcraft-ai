@@ -8,6 +8,7 @@ import {
   normalizeExternalUrl,
   normalizeSkillName,
   resolveBrandConfig,
+  resolveModelRoutingConfig,
   type CandidateProfile,
   type IntakePlatform,
   type JobIntakeRequest,
@@ -600,8 +601,7 @@ export async function processJobIntake(
   let extractionMode: 'gemini' | 'deterministic' = 'deterministic';
 
   const apiKey = process.env.GEMINI_API_KEY?.trim();
-  const extractionModel =
-    process.env.GEMINI_EXTRACTION_MODEL?.trim() || 'gemini-2.5-flash';
+  const { extractionModel } = resolveModelRoutingConfig(process.env);
 
   if (apiKey && combinedText.length >= 40) {
     try {

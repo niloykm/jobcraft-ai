@@ -1,7 +1,7 @@
 import type { RadarScanRequest } from '@jobcraft/shared';
 import { NextResponse } from 'next/server';
 import { applyCookieMutations, getRequestOrigin } from '@/lib/server/auth';
-import { enforceEntitlement } from '@/lib/server/entitlements';
+import { enforceEntitlement, recordEntitlementUsage } from '@/lib/server/entitlements';
 import { runRadarScan } from '@/lib/server/radar';
 
 export const runtime = 'nodejs';
@@ -15,7 +15,13 @@ export async function POST(req: Request) {
   try {
     const body = (await req.json().catch(() => ({}))) as RadarScanRequest;
     const { response, cookies } = await runRadarScan(req, body);
-    const res = NextResponse.json(response);
+    await recordEntitlementUsage(req, 'radar_scan', {
+      evaluated: response.summary.totalEvaluated,
+      cached: response.summary.cachedScoresReused ?? 0,
+    });
+    const res = NextResponse.json(response, {
+      headers: { 'Cache-Control': 'no-store' },
+    });
     applyCookieMutations(res, origin, cookies);
     return res;
   } catch (error) {
@@ -26,7 +32,7 @@ export async function POST(req: Request) {
             ? error.message
             : 'Unable to scan eligible jobs right now.',
       },
-      { status: 400 }
+      { status: 400, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 }

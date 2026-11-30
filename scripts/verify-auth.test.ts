@@ -53,6 +53,7 @@ const MANAGED_ENV_KEYS = [
   'AUTH_SESSION_SECRET',
   'NEXTAUTH_SECRET',
   'AUTH_OTP_LOCAL_PREVIEW',
+  'JOBCRAFT_DISABLE_DOTENV',
   'NODE_ENV',
   'VERCEL',
   'VERCEL_ENV',
@@ -74,6 +75,7 @@ async function withEnv(
     snapshot.set(key, process.env[key]);
     delete process.env[key];
   }
+  process.env.JOBCRAFT_DISABLE_DOTENV = '1';
   for (const [key, value] of Object.entries(overrides)) {
     if (value !== undefined) {
       process.env[key] = value;

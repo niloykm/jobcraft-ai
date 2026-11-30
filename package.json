@@ -9,6 +9,7 @@
     "lint": "pnpm --filter @jobcraft/web lint && pnpm typecheck",
     "typecheck": "pnpm build:shared && pnpm --filter @jobcraft/api typecheck && pnpm --filter @jobcraft/web typecheck",
     "test:auth": "pnpm build:shared && pnpm --filter @jobcraft/api exec tsx --test ../../scripts/verify-auth.test.ts",
+    "test:upgrade": "pnpm build:shared && pnpm --filter @jobcraft/api exec tsx --tsconfig ../web/tsconfig.json --test ../../scripts/verify-upgrade.test.ts",
     "dev:api": "pnpm --filter @jobcraft/api dev",
     "dev:web": "pnpm --filter @jobcraft/web dev"
   }

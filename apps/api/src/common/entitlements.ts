@@ -1,15 +1,16 @@
 import { HttpException, HttpStatus } from '@nestjs/common';
 import {
-  canGeneratePacket,
   createDefaultEntitlementProvider,
+  createEntitlementService,
   normalizeHeaderReader,
-  paywallHook,
   resolveBrandConfig,
+  resolveQuotaConfig,
   type EntitlementDecision,
   type EntitlementFeature,
   type EntitlementMode,
   type EntitlementProvider,
   type EntitlementUserContext,
+  type UsageEvent,
 } from '@jobcraft/shared';
 import { readSessionFromHeaders } from '../auth/auth.service';
 
@@ -33,32 +34,41 @@ export function getApiEntitlementProvider(): EntitlementProvider {
   });
 }
 
-async function resolveApiEntitlementUser(
+async function resolveApiEntitlementContext(
   headers: Record<string, string | string[] | undefined>
-): Promise<EntitlementUserContext | null> {
+): Promise<{
+  workspaceKey: string;
+  user: EntitlementUserContext | null;
+}> {
   const provider = getApiEntitlementProvider();
   const headerUser = await provider.resolveUser(normalizeHeaderReader(headers));
   const session = readSessionFromHeaders(headers);
 
   if (headerUser) {
     return {
-      ...headerUser,
-      provider: 'header',
-      email: headerUser.email || session.user?.email,
-      name: session.user?.name,
+      workspaceKey: session.workspaceKey,
+      user: {
+        ...headerUser,
+        provider: 'header',
+        email: headerUser.email || session.user?.email,
+        name: session.user?.name,
+      },
     };
   }
 
   if (session.user) {
     return {
-      userId: session.user.id,
-      email: session.user.email,
-      name: session.user.name,
-      provider: session.user.provider,
+      workspaceKey: session.workspaceKey,
+      user: {
+        userId: session.user.id,
+        email: session.user.email,
+        name: session.user.name,
+        provider: session.user.provider,
+      },
     };
   }
 
-  return null;
+  return { workspaceKey: session.workspaceKey, user: null };
 }
 
 function throwIfDenied(decision: EntitlementDecision): void {
@@ -87,8 +97,11 @@ export async function assertApiEntitlement(
   feature: EntitlementFeature
 ): Promise<void> {
   const brand = resolveBrandConfig(process.env);
-  const user = await resolveApiEntitlementUser(headers);
-  const decision = await paywallHook({
+  const { user } = await resolveApiEntitlementContext(headers);
+  const service = createEntitlementService({
+    quotas: resolveQuotaConfig(process.env),
+  });
+  const decision = await service.checkAllowance({
     feature,
     user,
     mode: getApiEntitlementMode(),
@@ -102,8 +115,12 @@ export async function assertCanGeneratePacket(
   options?: { currentPacketCount?: number; jobId?: string }
 ): Promise<void> {
   const brand = resolveBrandConfig(process.env);
-  const user = await resolveApiEntitlementUser(headers);
-  const decision = await canGeneratePacket({
+  const { user } = await resolveApiEntitlementContext(headers);
+  const service = createEntitlementService({
+    quotas: resolveQuotaConfig(process.env),
+  });
+  const decision = await service.checkAllowance({
+    feature: 'packet_generate',
     user,
     currentPacketCount: options?.currentPacketCount,
     jobId: options?.jobId,
@@ -111,4 +128,25 @@ export async function assertCanGeneratePacket(
     upgradeUrl: process.env.BILLING_UPGRADE_URL?.trim() || brand.upgradeUrl,
   });
   throwIfDenied(decision);
+}
+
+export async function recordApiEntitlementUsage(
+  headers: Record<string, string | string[] | undefined>,
+  feature: EntitlementFeature,
+  onPersist?: (event: UsageEvent) => void,
+  metadata?: Record<string, string | number | boolean | undefined>
+): Promise<void> {
+  const { workspaceKey, user } = await resolveApiEntitlementContext(headers);
+  const service = createEntitlementService({
+    quotas: resolveQuotaConfig(process.env),
+    onRecordUsage: onPersist,
+  });
+  await service.recordUsage({
+    feature,
+    workspaceKey,
+    userId: user?.userId,
+    tenantId: user?.tenantId,
+    plan: user?.plan,
+    metadata,
+  });
 }

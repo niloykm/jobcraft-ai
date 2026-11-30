@@ -634,11 +634,11 @@ function UtilityStatusBadge({
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         transition={{ duration: 0.2 }}
-        title="Gemini AI extraction and packet tailoring enabled"
+        title="AI-assisted extraction and tailored packet generation enabled"
         className="inline-flex items-center gap-1.5 rounded-full border border-[var(--success)]/25 bg-[var(--success-bg)] px-2.5 py-1 text-xs font-medium whitespace-nowrap text-[var(--success)]"
       >
         <span className="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
-        <span className="hidden sm:inline">AI Assisted</span>
+        <span className="hidden sm:inline">AI Enhanced</span>
         <span className="sm:hidden">AI</span>
       </motion.span>
     );
@@ -649,12 +649,12 @@ function UtilityStatusBadge({
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       transition={{ duration: 0.2 }}
-      title="Deterministic grounded ATS scoring and packet engine active"
+      title="Workspace ready with verified ATS scoring and grounded packet generation"
       className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium whitespace-nowrap text-[var(--text-secondary)]"
     >
       <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-primary)]" />
-      <span className="hidden sm:inline">Standard Engine</span>
-      <span className="sm:hidden">Standard</span>
+      <span className="hidden sm:inline">Workspace Ready</span>
+      <span className="sm:hidden">Ready</span>
     </motion.span>
   );
 }

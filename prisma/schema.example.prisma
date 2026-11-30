@@ -1,0 +1,154 @@
+// Reference PostgreSQL + Prisma schema for buyers migrating WorkspaceRepository
+// from the built-in JSON adapter to durable multi-tenant database storage.
+// Copy to `prisma/schema.prisma`, set `DATABASE_URL`, and implement
+// `WorkspaceRepository` from `@jobcraft/shared` with PrismaClient.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Workspace {
+  id                  String               @id @default(cuid())
+  workspaceKey        String               @unique
+  userId              String?
+  tenantId            String?
+  plan                String               @default("free")
+  radarPreferences    Json?
+  lastRadarScan       Json?
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+  profile             CandidateProfile?
+  jobs                JobPost[]
+  packets             ApplicationPacket[]
+  radarJobs           RadarJob[]
+  radarQueue          RadarQueueItem[]
+  radarNotifications  RadarNotification[]
+  gmailCredential     GmailCredential?
+  usageEvents         UsageEvent[]
+
+  @@index([userId])
+  @@index([tenantId])
+}
+
+model CandidateProfile {
+  id               String    @id @default(cuid())
+  workspaceId      String    @unique
+  workspace        Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  fullName         String
+  email            String?
+  githubUsername   String?
+  isDefaultMaster  Boolean   @default(false)
+  payload          Json
+  updatedAt        DateTime  @updatedAt
+}
+
+model JobPost {
+  id           String              @id @default(cuid())
+  workspaceId  String
+  workspace    Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  title        String
+  company      String
+  platform     String
+  sourceUrl    String?
+  payload      Json
+  createdAt    DateTime            @default(now())
+  packets      ApplicationPacket[]
+
+  @@index([workspaceId, createdAt(sort: Desc)])
+}
+
+model ApplicationPacket {
+  id           String     @id @default(cuid())
+  workspaceId  String
+  workspace    Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  jobId        String?
+  job          JobPost?   @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  status       String     @default("draft_ready")
+  followUpDate String?
+  payload      Json
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  @@index([workspaceId, updatedAt(sort: Desc)])
+  @@index([workspaceId, status])
+}
+
+model RadarJob {
+  id            String    @id @default(cuid())
+  workspaceId   String
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  fingerprint   String
+  bucket        String
+  scoreCacheKey String?
+  payload       Json
+  scannedAt     DateTime  @default(now())
+  appliedAt     DateTime?
+
+  @@unique([workspaceId, fingerprint])
+  @@index([workspaceId, bucket])
+}
+
+model RadarQueueItem {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  kind        String
+  label       String
+  payload     Json
+  addedAt     DateTime  @default(now())
+
+  @@index([workspaceId, addedAt(sort: Desc)])
+}
+
+model RadarNotification {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  read        Boolean   @default(false)
+  payload     Json
+  createdAt   DateTime  @default(now())
+
+  @@index([workspaceId, read, createdAt(sort: Desc)])
+}
+
+model GmailCredential {
+  id           String    @id @default(cuid())
+  workspaceId  String    @unique
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  accountEmail String?
+  encryptedTok String
+  scope        String?
+  connectedAt  DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+}
+
+model EmailOtpChallenge {
+  challengeId    String    @id
+  email          String
+  salt           String
+  codeHash       String
+  attempts       Int       @default(0)
+  consumed       Boolean   @default(false)
+  consumedReason String?
+  expiresAt      DateTime
+  issuedAt       DateTime  @default(now())
+
+  @@index([email, issuedAt(sort: Desc)])
+}
+
+model UsageEvent {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  feature     String
+  units       Int       @default(1)
+  metadata    Json?
+  createdAt   DateTime  @default(now())
+
+  @@index([workspaceId, feature, createdAt(sort: Desc)])
+}

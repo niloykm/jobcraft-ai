@@ -1,17 +1,19 @@
 import {
-  canGeneratePacket,
   createDefaultEntitlementProvider,
+  createEntitlementService,
   normalizeHeaderReader,
-  paywallHook,
   resolveBrandConfig,
+  resolveQuotaConfig,
   type EntitlementDecision,
   type EntitlementFeature,
   type EntitlementMode,
   type EntitlementProvider,
   type EntitlementUserContext,
+  type UsageEvent,
 } from '@jobcraft/shared';
 import { NextResponse } from 'next/server';
 import { resolveRequestSession } from './auth';
+import { getWorkspaceUsageSummary, recordWorkspaceUsage } from './store';
 
 /**
  * Resolves the active entitlement gating mode.
@@ -40,45 +42,83 @@ export function getEntitlementProvider(): EntitlementProvider {
   });
 }
 
-async function resolveEntitlementUser(
-  req: Request
-): Promise<EntitlementUserContext | null> {
+async function resolveEntitlementContext(req: Request): Promise<{
+  workspaceKey: string;
+  user: EntitlementUserContext | null;
+}> {
   const provider = getEntitlementProvider();
   const headerUser = await provider.resolveUser(normalizeHeaderReader(req.headers));
   const session = resolveRequestSession(req);
 
   if (headerUser) {
     return {
-      ...headerUser,
-      provider: 'header',
-      email: headerUser.email || session.auth.user?.email,
-      name: session.auth.user?.name,
+      workspaceKey: session.workspaceKey,
+      user: {
+        ...headerUser,
+        provider: 'header',
+        email: headerUser.email || session.auth.user?.email,
+        name: session.auth.user?.name,
+      },
     };
   }
 
   if (session.auth.authenticated && session.auth.user) {
     return {
-      userId: session.auth.user.id,
-      email: session.auth.user.email,
-      name: session.auth.user.name,
-      provider: session.auth.user.provider,
+      workspaceKey: session.workspaceKey,
+      user: {
+        userId: session.auth.user.id,
+        email: session.auth.user.email,
+        name: session.auth.user.name,
+        provider: session.auth.user.provider,
+      },
     };
   }
 
-  return null;
+  return { workspaceKey: session.workspaceKey, user: null };
+}
+
+function getWebEntitlementService() {
+  return createEntitlementService({
+    quotas: resolveQuotaConfig(process.env),
+    onRecordUsage: (event: UsageEvent) => {
+      recordWorkspaceUsage(event.workspaceKey, event);
+    },
+  });
 }
 
 export async function checkEntitlement(
   req: Request,
-  feature: EntitlementFeature
+  feature: EntitlementFeature,
+  options?: { currentPacketCount?: number; jobId?: string }
 ): Promise<EntitlementDecision> {
   const brand = resolveBrandConfig(process.env);
-  const user = await resolveEntitlementUser(req);
-  return paywallHook({
+  const { workspaceKey, user } = await resolveEntitlementContext(req);
+  const service = getWebEntitlementService();
+  return service.checkAllowance({
     feature,
     user,
+    currentPacketCount: options?.currentPacketCount,
+    jobId: options?.jobId,
+    usage: getWorkspaceUsageSummary(workspaceKey),
     mode: getEntitlementMode(),
     upgradeUrl: process.env.BILLING_UPGRADE_URL?.trim() || brand.upgradeUrl,
+  });
+}
+
+export async function recordEntitlementUsage(
+  req: Request,
+  feature: EntitlementFeature,
+  metadata?: Record<string, string | number | boolean | undefined>
+): Promise<void> {
+  const { workspaceKey, user } = await resolveEntitlementContext(req);
+  const service = getWebEntitlementService();
+  await service.recordUsage({
+    feature,
+    workspaceKey,
+    userId: user?.userId,
+    tenantId: user?.tenantId,
+    plan: user?.plan,
+    metadata,
   });
 }
 
@@ -122,14 +162,6 @@ export async function enforcePacketGenerationGate(
   req: Request,
   options?: { currentPacketCount?: number; jobId?: string }
 ): Promise<NextResponse | null> {
-  const brand = resolveBrandConfig(process.env);
-  const user = await resolveEntitlementUser(req);
-  const decision = await canGeneratePacket({
-    user,
-    currentPacketCount: options?.currentPacketCount,
-    jobId: options?.jobId,
-    mode: getEntitlementMode(),
-    upgradeUrl: process.env.BILLING_UPGRADE_URL?.trim() || brand.upgradeUrl,
-  });
+  const decision = await checkEntitlement(req, 'packet_generate', options);
   return decisionToDeniedResponse(decision);
 }

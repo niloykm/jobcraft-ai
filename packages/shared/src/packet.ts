@@ -7,7 +7,9 @@ import {
   truncateAtWordBoundary,
 } from './ats';
 import type {
+  ApplicationPacket,
   AtsMatchBreakdown,
+  BulletGroundingRef,
   CandidateProfile,
   GroundingEvidenceRef,
   InterviewPrepKit,
@@ -57,9 +59,23 @@ export interface BuildGroundingProofInput {
   formattingFixesApplied?: string[];
 }
 
+function findMatchedTermsInText(text: string, terms: string[]): string[] {
+  const lower = text.toLowerCase();
+  const matched: string[] = [];
+  for (const term of terms) {
+    const needle = term.trim().toLowerCase();
+    if (!needle) continue;
+    if (lower.includes(needle) && !matched.includes(term)) {
+      matched.push(term);
+    }
+  }
+  return matched;
+}
+
 export function buildGroundingProofAndDiff(input: BuildGroundingProofInput): {
   groundingProof: SectionGroundingProof[];
   diffSummary: TailoringDiffSummary;
+  bulletGrounding: BulletGroundingRef[];
 } {
   const {
     profile,
@@ -263,7 +279,79 @@ export function buildGroundingProofAndDiff(input: BuildGroundingProofInput): {
     formattingFixesApplied: Array.from(new Set(autoFixes)),
   };
 
-  return { groundingProof, diffSummary };
+  const skillCandidates = Array.from(
+    new Set([...ats.matchedSkills, ...ats.adjacentSkills])
+  );
+  const bulletGrounding: BulletGroundingRef[] = [];
+
+  for (const exp of profile.experiences) {
+    const cleanRole = stripTrailingPlaceholderCompany(
+      normalizeInlinePunctuation(exp.role)
+    );
+    const cleanCompany = stripTrailingPlaceholderCompany(
+      normalizeInlinePunctuation(exp.company)
+    );
+    const company = isPlaceholderCompany(cleanCompany) ? '' : cleanCompany;
+    const heading = company ? `${cleanRole} — ${company}` : cleanRole;
+
+    exp.bullets.forEach((rawBullet, bIdx) => {
+      const bullet = normalizeInlinePunctuation(rawBullet);
+      if (!bullet) return;
+      const matchedInBullet = findMatchedTermsInText(bullet, skillCandidates);
+      bulletGrounding.push({
+        id: `exp-${exp.id}-b${bIdx}`,
+        section: 'Experience',
+        heading,
+        bullet,
+        sourceId: exp.id,
+        sourceType: 'resume_experience',
+        sourceLabel: heading,
+        matchedSkills: matchedInBullet,
+        prioritized: matchedInBullet.length > 0,
+      });
+    });
+  }
+
+  topProjects.forEach((proj, pIdx) => {
+    const sourceType =
+      proj.source === 'github' || proj.source === 'merged'
+        ? 'github_repo'
+        : 'resume_project';
+    const sourceLabel =
+      sourceType === 'github_repo'
+        ? `GitHub: ${proj.name}`
+        : `Resume: ${proj.name}`;
+    const rawBullets =
+      proj.highlights.length > 0
+        ? proj.highlights
+        : proj.description
+          ? [proj.description]
+          : [];
+    const uniqueBullets = Array.from(
+      new Set(rawBullets.map((b) => normalizeInlinePunctuation(b)).filter(Boolean))
+    ).slice(0, 4);
+
+    uniqueBullets.forEach((bullet, bIdx) => {
+      const matchedInBullet = findMatchedTermsInText(
+        `${bullet} ${proj.technologies.join(' ')}`,
+        skillCandidates
+      );
+      bulletGrounding.push({
+        id: `proj-${proj.id}-b${bIdx}`,
+        section: 'Projects',
+        heading: proj.name,
+        bullet,
+        sourceId: proj.id,
+        sourceType,
+        sourceLabel,
+        url: proj.url,
+        matchedSkills: matchedInBullet,
+        prioritized: pIdx < 3 || matchedInBullet.length > 0,
+      });
+    });
+  });
+
+  return { groundingProof, diffSummary, bulletGrounding };
 }
 
 export interface BuildInterviewPrepInput {
@@ -451,6 +539,26 @@ export function buildInterviewPrepKit(
     });
   }
 
+  likelyQuestions.push({
+    question: `How do you test, validate edge cases, and keep ${
+      topMatched.slice(0, 2).join(' and ') || 'API and UI'
+    } changes reliable in production?`,
+    focusArea: 'Testing & Reliability',
+    suggestedApproach: `Explain your verification workflow (typecheck, automated unit/integration tests, boundary validation, and live smoke checks)${
+      primaryProject ? ` using concrete checks you ran in ${primaryProject.name}.` : '.'
+    }`,
+    supportingEvidence: primaryProject?.url || primaryProject?.name,
+  });
+
+  likelyQuestions.push({
+    question: `If you had to scale or refactor a feature at ${targetCompany}, what architectural trade-offs would you weigh first?`,
+    focusArea: 'Architecture Trade-Offs',
+    suggestedApproach: `Discuss keeping transport thin, avoiding N+1 bottlenecks, enforcing strict input/auth boundaries, and prioritizing simple, maintainable modules${
+      secondaryProject ? ` referencing ${secondaryProject.name}.` : '.'
+    }`,
+    supportingEvidence: secondaryProject?.url || secondaryProject?.name || primaryExp?.role,
+  });
+
   const followUpAngles: string[] = [
     `Ask about the highest-priority technical milestone for the ${jobTitle} hire in the first 90 days at ${targetCompany}.`,
     workMode === 'remote'
@@ -463,7 +571,325 @@ export function buildInterviewPrepKit(
 
   return {
     talkingPoints: talkingPoints.slice(0, 4),
-    likelyQuestions: likelyQuestions.slice(0, 4),
+    likelyQuestions: likelyQuestions.slice(0, 5),
     followUpAngles,
+  };
+}
+
+export interface BuildPortalAnswerInput {
+  question: string;
+  profile?: CandidateProfile | null;
+  packet: Pick<
+    ApplicationPacket,
+    'jobTitle' | 'company' | 'ats' | 'tailoredSummary'
+  >;
+  tone?: 'concise' | 'detailed';
+  maxWords?: number;
+}
+
+export interface BuildPortalAnswerResult {
+  answer: string;
+  evidenceUsed: GroundingEvidenceRef[];
+  wordCount: number;
+}
+
+const PORTAL_STOPWORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'that',
+  'this',
+  'have',
+  'from',
+  'your',
+  'you',
+  'are',
+  'how',
+  'what',
+  'why',
+  'when',
+  'where',
+  'which',
+  'about',
+  'describe',
+  'tell',
+  'share',
+  'please',
+  'explain',
+  'experience',
+  'project',
+  'system',
+  'role',
+  'work',
+  'built',
+]);
+
+function extractQuestionTerms(question: string): string[] {
+  return Array.from(
+    new Set(
+      question
+        .toLowerCase()
+        .split(/[^a-z0-9.+#/-]+/)
+        .map((w) => w.trim())
+        .filter((w) => w.length >= 3 && !PORTAL_STOPWORDS.has(w))
+    )
+  );
+}
+
+function clampWords(text: string, maxWords?: number): string {
+  const cleaned = normalizeInlinePunctuation(text);
+  if (!maxWords || maxWords <= 10) return cleaned;
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length <= maxWords) return cleaned;
+  const sliced = words.slice(0, maxWords).join(' ').replace(/[,:;—–-]+$/, '');
+  return /[.!?]$/.test(sliced) ? sliced : `${sliced}.`;
+}
+
+/**
+ * Generates an honest, strictly grounded answer to a custom portal/recruiter
+ * screening question using verified resume roles, GitHub repos, and matched skills.
+ */
+export function buildDeterministicPortalAnswer(
+  input: BuildPortalAnswerInput
+): BuildPortalAnswerResult {
+  const { question, profile, packet, tone = 'concise', maxWords } = input;
+  const terms = extractQuestionTerms(question);
+  const matchedLower = new Set(packet.ats.matchedSkills.map((s) => s.toLowerCase()));
+  const targetCompany = isPlaceholderCompany(packet.company)
+    ? 'your team'
+    : packet.company;
+
+  const scoredProjects = [...(profile?.projects ?? [])].sort((a, b) => {
+    const scoreProj = (p: VerifiedProject): number => {
+      const hay = `${p.name} ${p.description} ${p.technologies.join(' ')} ${p.highlights.join(' ')}`.toLowerCase();
+      let s = 0;
+      for (const term of terms) {
+        if (hay.includes(term)) s += 5;
+      }
+      for (const tech of p.technologies) {
+        if (matchedLower.has(tech.toLowerCase())) s += 3;
+      }
+      if (p.source === 'merged' || p.source === 'github') s += 1;
+      return s;
+    };
+    return scoreProj(b) - scoreProj(a);
+  });
+
+  const scoredExps = [...(profile?.experiences ?? [])].sort((a, b) => {
+    const scoreExp = (e: (typeof b)): number => {
+      const hay = `${e.role} ${e.company} ${e.bullets.join(' ')}`.toLowerCase();
+      let s = 0;
+      for (const term of terms) {
+        if (hay.includes(term)) s += 4;
+      }
+      for (const m of packet.ats.matchedSkills) {
+        if (hay.includes(m.toLowerCase())) s += 2;
+      }
+      return s;
+    };
+    return scoreExp(b) - scoreExp(a);
+  });
+
+  const topProj = scoredProjects[0];
+  const secondProj = scoredProjects[1];
+  const topExp = scoredExps[0];
+  const relevantMatched = packet.ats.matchedSkills.filter((skill) =>
+    terms.some((t) => skill.toLowerCase().includes(t) || t.includes(skill.toLowerCase()))
+  );
+  const focusSkills =
+    relevantMatched.length > 0
+      ? relevantMatched.slice(0, 4)
+      : packet.ats.matchedSkills.slice(0, 4);
+
+  const missingAsked = packet.ats.missingRequiredSkills.filter((skill) =>
+    terms.some((t) => skill.toLowerCase().includes(t) || t.includes(skill.toLowerCase()))
+  );
+
+  const evidenceUsed: GroundingEvidenceRef[] = [];
+  const sentences: string[] = [];
+
+  if (topProj) {
+    const projTech = topProj.technologies.slice(0, 4).join(', ');
+    const projDetail = topProj.highlights[0] || topProj.description;
+    sentences.push(
+      `In ${topProj.name}${projTech ? ` (${projTech})` : ''}, I ${
+        projDetail
+          ? normalizeInlinePunctuation(projDetail).replace(/^[A-Z]/, (c) =>
+              c.toLowerCase()
+            )
+          : `built and shipped production workflows aligned with ${packet.jobTitle}`
+      }${topProj.url ? ` (${topProj.url})` : ''}.`
+    );
+    evidenceUsed.push({
+      sourceType:
+        topProj.source === 'github' || topProj.source === 'merged'
+          ? 'github_repo'
+          : 'resume_project',
+      label: topProj.name,
+      detail: projTech || topProj.description,
+      url: topProj.url,
+    });
+  } else if (packet.tailoredSummary) {
+    sentences.push(packet.tailoredSummary);
+  }
+
+  if (topExp) {
+    const cleanRole = stripTrailingPlaceholderCompany(topExp.role);
+    const cleanCompany = isPlaceholderCompany(topExp.company)
+      ? ''
+      : ` at ${topExp.company}`;
+    const expBullet = topExp.bullets[0]
+      ? normalizeInlinePunctuation(topExp.bullets[0])
+      : '';
+    sentences.push(
+      `As ${cleanRole}${cleanCompany}${
+        topExp.period ? ` (${topExp.period})` : ''
+      }, ${
+        expBullet
+          ? expBullet.replace(/^[A-Z]/, (c) => c.toLowerCase())
+          : `I focused on reliable implementation, code quality, and timely delivery`
+      }.`
+    );
+    evidenceUsed.push({
+      sourceType: 'resume_experience',
+      label: cleanCompany ? `${cleanRole} — ${topExp.company}` : cleanRole,
+      detail: topExp.period || undefined,
+    });
+  }
+
+  if (tone === 'detailed' && secondProj) {
+    sentences.push(
+      `Additionally, ${secondProj.name}${
+        secondProj.technologies.length > 0
+          ? ` (${secondProj.technologies.slice(0, 3).join(', ')})`
+          : ''
+      } reinforced my end-to-end delivery habits across testing and maintainable architecture.`
+    );
+    evidenceUsed.push({
+      sourceType:
+        secondProj.source === 'github' || secondProj.source === 'merged'
+          ? 'github_repo'
+          : 'resume_project',
+      label: secondProj.name,
+      detail: secondProj.technologies.slice(0, 3).join(', ') || undefined,
+      url: secondProj.url,
+    });
+  }
+
+  if (focusSkills.length > 0) {
+    sentences.push(
+      `For the ${packet.jobTitle} role at ${targetCompany}, this directly supports your work with ${focusSkills.join(
+        ', '
+      )}.`
+    );
+    evidenceUsed.push({
+      sourceType: 'verified_skills',
+      label: `Matched Skills (${focusSkills.length})`,
+      detail: focusSkills.join(', '),
+    });
+  }
+
+  if (missingAsked.length > 0) {
+    sentences.push(
+      `While I have not shipped production systems in ${missingAsked.join(
+        ', '
+      )} yet, my verified experience with ${
+        packet.ats.adjacentSkills.slice(0, 3).join(', ') ||
+        focusSkills.join(', ') ||
+        'adjacent tools'
+      } enables fast onboarding.`
+    );
+  }
+
+  if (sentences.length === 0) {
+    sentences.push(
+      `My verified background aligns with the ${packet.jobTitle} requirements at ${targetCompany}, and I am ready to walk through specific repositories and implementation details.`
+    );
+  }
+
+  const defaultLimit = maxWords ?? (tone === 'concise' ? 135 : 220);
+  const answer = clampWords(sentences.join(' '), defaultLimit);
+  const wordCount = answer ? answer.split(/\s+/).filter(Boolean).length : 0;
+
+  return {
+    answer,
+    evidenceUsed,
+    wordCount,
+  };
+}
+
+export interface BuildFollowUpEmailInput {
+  packet: Pick<
+    ApplicationPacket,
+    | 'jobTitle'
+    | 'company'
+    | 'ats'
+    | 'applicationEmail'
+    | 'appliedAt'
+    | 'lastGmailDraftedAt'
+  >;
+  profile?: CandidateProfile | null;
+  daysFromNow?: number;
+}
+
+export interface FollowUpEmailDraftResult {
+  subject: string;
+  body: string;
+  suggestedDate: string;
+}
+
+/**
+ * Generates a concise 5-day follow-up email draft and suggested YYYY-MM-DD follow-up date
+ * grounded in the role, matched skills, and candidate profile.
+ */
+export function buildFollowUpEmailDraft(
+  input: BuildFollowUpEmailInput
+): FollowUpEmailDraftResult {
+  const { packet, profile, daysFromNow = 5 } = input;
+  const safeCompany = isPlaceholderCompany(packet.company) ? '' : packet.company;
+  const candidateName = profile?.fullName?.trim() || 'Candidate';
+  const topMatched = packet.ats.matchedSkills.slice(0, 4);
+  const topProj = profile?.projects?.[0];
+
+  const targetMs = Date.now() + Math.max(1, daysFromNow) * 86_400_000;
+  const suggestedDate = new Date(targetMs).toISOString().slice(0, 10);
+
+  const subject = safeCompany
+    ? `Following up: ${packet.jobTitle} application at ${safeCompany} — ${candidateName}`
+    : `Following up: ${packet.jobTitle} application — ${candidateName}`;
+
+  const bodyLines = [
+    safeCompany ? `Hello ${safeCompany} Team,` : 'Hello Hiring Team,',
+    '',
+    `I hope your week is going well. I am following up on my recent application for the ${packet.jobTitle} role${
+      safeCompany ? ` at ${safeCompany}` : ''
+    } and wanted to reiterate my interest.`,
+    topMatched.length > 0
+      ? `My hands-on background with ${topMatched.join(', ')}${
+          topProj
+            ? ` — including recent work in ${topProj.name}${
+                topProj.url ? ` (${topProj.url})` : ''
+              }`
+            : ''
+        } aligns closely with what your team is building.`
+      : topProj
+        ? `You can also review recent relevant work in ${topProj.name}${
+            topProj.url ? ` (${topProj.url})` : ''
+          }.`
+        : '',
+    '',
+    'I would welcome the opportunity to discuss how I can contribute. Thank you again for your time and consideration.',
+    '',
+    'Best regards,',
+    candidateName,
+    profile?.email || '',
+    profile?.githubUrl || '',
+  ].filter((line, idx, arr) => line !== '' || arr[idx - 1] !== '');
+
+  return {
+    subject,
+    body: bodyLines.join('\n'),
+    suggestedDate,
   };
 }

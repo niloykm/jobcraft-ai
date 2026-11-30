@@ -6,16 +6,30 @@ import {
   normalizeRadarPreferences,
   type ApplicationPacket,
   type CandidateProfile,
+  type ConsumedOAuthStateResult,
+  type EmailOtpChallengeEntry,
+  type EntitlementFeature,
   type GmailOAuthTokens,
+  type OtpConsumedReason,
   type ParsedJobPost,
   type RadarJobRecord,
   type RadarNotification,
   type RadarPreferences,
   type RadarQueueItem,
   type RadarScanSummary,
+  type UsageEvent,
+  type UsageSummary,
+  type WorkspaceRepository,
 } from '@jobcraft/shared';
 
 export const DEFAULT_WORKSPACE_KEY = 'default';
+export const WORKSPACE_REPOSITORY = Symbol('WORKSPACE_REPOSITORY');
+
+export type {
+  ConsumedOAuthStateResult,
+  EmailOtpChallengeEntry,
+  OtpConsumedReason,
+};
 
 interface GmailOAuthStateEntry {
   state: string;
@@ -25,30 +39,6 @@ interface GmailOAuthStateEntry {
   createdAt: number;
   consumed?: boolean;
 }
-
-export type OtpConsumedReason = 'used' | 'locked' | 'expired' | 'superseded';
-
-export interface EmailOtpChallengeEntry {
-  challengeId: string;
-  email: string;
-  salt: string;
-  codeHash: string;
-  expiresAt: number;
-  issuedAt: number;
-  attempts: number;
-  consumed?: boolean;
-  consumedReason?: OtpConsumedReason;
-}
-
-export type ConsumedOAuthStateResult =
-  | {
-      status: 'valid';
-      returnTo: string;
-      flow: 'signin' | 'gmail';
-      includeGmail: boolean;
-    }
-  | { status: 'consumed' }
-  | { status: 'missing' };
 
 export interface EmailOtpRateLimitEntry {
   email: string;
@@ -65,6 +55,7 @@ interface WorkspaceData {
   radarQueue?: RadarQueueItem[];
   radarNotifications?: RadarNotification[];
   lastRadarScan?: RadarScanSummary | null;
+  usageEvents?: UsageEvent[];
 }
 
 interface StoreData {
@@ -92,6 +83,7 @@ function emptyWorkspace(): WorkspaceData {
     radarQueue: [],
     radarNotifications: [],
     lastRadarScan: null,
+    usageEvents: [],
   };
 }
 
@@ -111,7 +103,7 @@ function sanitizeWorkspaceKey(raw?: string): string {
 }
 
 @Injectable()
-export class StorageService {
+export class StorageService implements WorkspaceRepository {
   private readonly storePath: string;
 
   constructor() {
@@ -151,6 +143,7 @@ export class StorageService {
             ? ws.radarNotifications
             : [],
           lastRadarScan: ws.lastRadarScan ?? null,
+          usageEvents: Array.isArray(ws.usageEvents) ? ws.usageEvents : [],
         };
       }
     }
@@ -168,6 +161,7 @@ export class StorageService {
         radarQueue: [],
         radarNotifications: [],
         lastRadarScan: null,
+        usageEvents: [],
       };
     }
 
@@ -633,6 +627,33 @@ export class StorageService {
     return capped;
   }
 
+  addRadarQueueItem(
+    item: RadarQueueItem,
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): RadarQueueItem[] {
+    let updated: RadarQueueItem[] = [];
+    this.updateWorkspace(workspaceKey, (ws) => {
+      const existing = ws.radarQueue ?? [];
+      updated = [item, ...existing.filter((q) => q.id !== item.id)].slice(0, 40);
+      return { ...ws, radarQueue: updated };
+    });
+    return updated;
+  }
+
+  deleteRadarQueueItem(
+    id: string,
+    workspaceKey = DEFAULT_WORKSPACE_KEY
+  ): boolean {
+    let deleted = false;
+    this.updateWorkspace(workspaceKey, (ws) => {
+      const current = ws.radarQueue ?? [];
+      const next = current.filter((item) => item.id !== id);
+      if (next.length !== current.length) deleted = true;
+      return { ...ws, radarQueue: next };
+    });
+    return deleted;
+  }
+
   getRadarNotifications(
     workspaceKey = DEFAULT_WORKSPACE_KEY
   ): RadarNotification[] {
@@ -670,5 +691,43 @@ export class StorageService {
       lastRadarScan: summary,
     }));
     return summary;
+  }
+
+  recordUsage(workspaceKey: string, event: UsageEvent): UsageSummary {
+    const key = sanitizeWorkspaceKey(workspaceKey);
+    const normalized: UsageEvent = {
+      ...event,
+      workspaceKey: key,
+      units: event.units ?? 1,
+      timestamp: event.timestamp ?? new Date().toISOString(),
+    };
+    const updated = this.updateWorkspace(key, (ws) => ({
+      ...ws,
+      usageEvents: [...(ws.usageEvents ?? []), normalized].slice(-500),
+    }));
+    return this.summarizeUsage(key, updated.usageEvents ?? []);
+  }
+
+  getUsageSummary(workspaceKey = DEFAULT_WORKSPACE_KEY): UsageSummary {
+    const key = sanitizeWorkspaceKey(workspaceKey);
+    const ws = this.getWorkspace(this.readStore(), key);
+    return this.summarizeUsage(key, ws.usageEvents ?? []);
+  }
+
+  private summarizeUsage(
+    workspaceKey: string,
+    events: UsageEvent[]
+  ): UsageSummary {
+    const countsByFeature: Partial<Record<EntitlementFeature, number>> = {};
+    for (const ev of events) {
+      countsByFeature[ev.feature] =
+        (countsByFeature[ev.feature] ?? 0) + (ev.units ?? 1);
+    }
+    return {
+      workspaceKey,
+      totalEvents: events.length,
+      countsByFeature,
+      lastRecordedAt: events[events.length - 1]?.timestamp,
+    };
   }
 }

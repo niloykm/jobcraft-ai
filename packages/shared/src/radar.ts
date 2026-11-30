@@ -138,6 +138,7 @@ export interface RadarJobRecord {
   bucket: RadarDecisionBucket;
   actionStatus: RadarActionStatus;
   score: RadarScoreDetails;
+  scoreCacheKey?: string;
   packetId?: string;
   resumeSnapshotMarkdown?: string;
   resumePdfFilename?: string;
@@ -185,6 +186,8 @@ export interface RadarScanSummary {
   autoCreatedGmailDrafts: number;
   portalReadyCount: number;
   highMatchAlertsCreated: number;
+  cachedScoresReused?: number;
+  batchLimitedCount?: number;
   sourceStats: RadarScanSourceStat[];
   warnings: string[];
 }
@@ -333,7 +336,7 @@ export function normalizeRadarPreferences(
 
   const maxAutoRaw = Number(input?.maxAutoDraftsPerScan);
   const maxAutoDraftsPerScan = Number.isFinite(maxAutoRaw)
-    ? Math.max(1, Math.min(10, Math.round(maxAutoRaw)))
+    ? Math.max(1, Math.min(5, Math.round(maxAutoRaw)))
     : base.maxAutoDraftsPerScan;
 
   const workModesRaw = Array.isArray(input?.workModes)

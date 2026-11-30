@@ -2,7 +2,7 @@ import type { GenerateApplicationRequest } from '@jobcraft/shared';
 import { NextResponse } from 'next/server';
 import { generateApplicationPacket } from '@/lib/server/applications';
 import { resolveRequestSession } from '@/lib/server/auth';
-import { enforcePacketGenerationGate } from '@/lib/server/entitlements';
+import { enforcePacketGenerationGate, recordEntitlementUsage } from '@/lib/server/entitlements';
 import { getStoredApplications } from '@/lib/server/store';
 
 export const dynamic = 'force-dynamic';
@@ -18,7 +18,10 @@ export async function POST(req: Request) {
     if (denied) return denied;
 
     const packet = await generateApplicationPacket(body, workspaceKey);
-    return NextResponse.json(packet);
+    await recordEntitlementUsage(req, 'packet_generate', { packetId: packet.id });
+    return NextResponse.json(packet, {
+      headers: { 'Cache-Control': 'no-store' },
+    });
   } catch (error) {
     return NextResponse.json(
       {
@@ -27,7 +30,7 @@ export async function POST(req: Request) {
             ? error.message
             : 'Unable to generate application packet.',
       },
-      { status: 400 }
+      { status: 400, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 }

@@ -6,9 +6,34 @@ export type EntitlementFeature =
   | 'packet_export_latex'
   | 'gmail_draft'
   | 'ai_generation'
-  | 'radar_scan';
+  | 'radar_scan'
+  | 'portal_qa'
+  | 'followup_draft';
 
 export type EntitlementMode = 'open' | 'auth_required' | 'header_gate';
+
+export interface UsageEvent {
+  feature: EntitlementFeature;
+  workspaceKey: string;
+  userId?: string;
+  tenantId?: string;
+  plan?: string;
+  units?: number;
+  metadata?: Record<string, string | number | boolean | undefined>;
+  timestamp?: string;
+}
+
+export interface UsageSummary {
+  workspaceKey: string;
+  totalEvents: number;
+  countsByFeature: Partial<Record<EntitlementFeature, number>>;
+  lastRecordedAt?: string;
+}
+
+export interface QuotaConfig {
+  freePacketLimit?: number;
+  freeRadarScanLimit?: number;
+}
 
 export interface EntitlementUserContext {
   userId?: string;
@@ -53,7 +78,31 @@ const FEATURE_LABELS: Record<EntitlementFeature, string> = {
   gmail_draft: 'Gmail draft sync',
   ai_generation: 'AI-assisted tailoring',
   radar_scan: 'job radar scanning',
+  portal_qa: 'portal screening Q&A',
+  followup_draft: 'follow-up Gmail drafts',
 };
+
+function parsePositiveLimit(raw?: string): number | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed || !/^\d+$/.test(trimmed)) return undefined;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+/**
+ * Resolves optional free-tier quota limits for buying companies integrating
+ * metered plans via ENTITLEMENT_FREE_PACKET_LIMIT and ENTITLEMENT_FREE_RADAR_LIMIT.
+ */
+export function resolveQuotaConfig(
+  env: Record<string, string | undefined> = (
+    globalThis as { process?: { env?: Record<string, string | undefined> } }
+  ).process?.env ?? {}
+): QuotaConfig {
+  return {
+    freePacketLimit: parsePositiveLimit(env.ENTITLEMENT_FREE_PACKET_LIMIT),
+    freeRadarScanLimit: parsePositiveLimit(env.ENTITLEMENT_FREE_RADAR_LIMIT),
+  };
+}
 
 export function normalizeHeaderReader(
   source:
@@ -229,4 +278,145 @@ export async function canGeneratePacket(
     ...context,
     feature: 'packet_generate',
   });
+}
+
+export interface AllowanceCheckContext extends PaywallHookContext {
+  usage?: UsageSummary;
+  quotas?: QuotaConfig;
+}
+
+/**
+ * Pluggable billing/paywall adapter interface for buyers attaching Stripe,
+ * Paddle, Clerk, or custom credit metering.
+ */
+export interface BillingAdapter {
+  checkAllowance(
+    context: AllowanceCheckContext
+  ): Promise<EntitlementDecision> | EntitlementDecision;
+  recordUsage?(event: UsageEvent): Promise<void> | void;
+}
+
+let activeBillingAdapter: BillingAdapter | null = null;
+
+/**
+ * Registers a custom billing/quota adapter across both Next.js and NestJS APIs.
+ */
+export function registerBillingAdapter(adapter: BillingAdapter): void {
+  activeBillingAdapter = adapter;
+}
+
+/**
+ * Restores default billing adapter behavior (primarily for tests/resets).
+ */
+export function resetBillingAdapter(): void {
+  activeBillingAdapter = null;
+}
+
+export interface EntitlementService {
+  checkAllowance(context: AllowanceCheckContext): Promise<EntitlementDecision>;
+  recordUsage(event: UsageEvent): Promise<UsageEvent>;
+}
+
+/**
+ * Creates a buyer-extensible EntitlementService supporting auth/header gating,
+ * plan quotas, custom `registerBillingAdapter()` overrides, and usage metering.
+ */
+export function createEntitlementService(options?: {
+  quotas?: QuotaConfig;
+  onRecordUsage?: (event: UsageEvent) => Promise<void> | void;
+}): EntitlementService {
+  return {
+    async checkAllowance(context) {
+      const quotas = context.quotas ?? options?.quotas;
+      if (activeBillingAdapter) {
+        return await activeBillingAdapter.checkAllowance({ ...context, quotas });
+      }
+
+      const decision = await paywallHook(context);
+      if (!decision.allowed) return decision;
+      if (context.mode === 'open' || !quotas) {
+        return decision;
+      }
+
+      const plan = context.user?.plan?.trim().toLowerCase();
+      const isPaidPlan = Boolean(plan && plan !== 'free' && plan !== 'starter');
+      if (isPaidPlan) {
+        return decision;
+      }
+
+      if (
+        context.feature === 'packet_generate' &&
+        quotas.freePacketLimit !== undefined
+      ) {
+        const used =
+          context.currentPacketCount ??
+          context.usage?.countsByFeature?.packet_generate ??
+          0;
+        if (used >= quotas.freePacketLimit) {
+          return {
+            allowed: false,
+            feature: context.feature,
+            code: 'ENTITLEMENT_REQUIRED',
+            reason: `Free plan limit reached (${quotas.freePacketLimit} application packets). Upgrade your plan to generate more.`,
+            upgradeUrl: context.upgradeUrl,
+            remainingQuota: 0,
+          };
+        }
+        return {
+          ...decision,
+          remainingQuota: Math.max(0, quotas.freePacketLimit - used),
+        };
+      }
+
+      if (
+        context.feature === 'radar_scan' &&
+        quotas.freeRadarScanLimit !== undefined
+      ) {
+        const used = context.usage?.countsByFeature?.radar_scan ?? 0;
+        if (used >= quotas.freeRadarScanLimit) {
+          return {
+            allowed: false,
+            feature: context.feature,
+            code: 'ENTITLEMENT_REQUIRED',
+            reason: `Free plan limit reached (${quotas.freeRadarScanLimit} radar scans). Upgrade your plan to continue scanning.`,
+            upgradeUrl: context.upgradeUrl,
+            remainingQuota: 0,
+          };
+        }
+        return {
+          ...decision,
+          remainingQuota: Math.max(0, quotas.freeRadarScanLimit - used),
+        };
+      }
+
+      return decision;
+    },
+
+    async recordUsage(event) {
+      const normalized: UsageEvent = {
+        ...event,
+        units: event.units ?? 1,
+        timestamp: event.timestamp ?? new Date().toISOString(),
+      };
+      if (activeBillingAdapter?.recordUsage) {
+        await activeBillingAdapter.recordUsage(normalized);
+      }
+      if (options?.onRecordUsage) {
+        await options.onRecordUsage(normalized);
+      }
+      return normalized;
+    },
+  };
+}
+
+const defaultEntitlementService = createEntitlementService();
+
+export async function checkAllowance(
+  context: AllowanceCheckContext
+): Promise<EntitlementDecision> {
+  return defaultEntitlementService.checkAllowance(context);
+}
+
+export async function recordUsage(event: UsageEvent): Promise<UsageEvent> {
+  return defaultEntitlementService.recordUsage(event);
 }

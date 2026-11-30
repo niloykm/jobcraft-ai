@@ -1017,20 +1017,30 @@ export function sanitizeResumeMarkdown(markdown: string): string {
       continue;
     }
 
+    if (/^#{1,6}\s*$/.test(trimmed)) {
+      continue;
+    }
+
     if (trimmed.startsWith('## ')) {
-      const heading = trimmed.slice(3).trim().toLowerCase();
+      const cleanHeading = stripTrailingPlaceholderCompany(
+        normalizeInlinePunctuation(trimmed.slice(3).trim())
+      ).replace(/[,:;]+$/, '').trim();
+      if (!cleanHeading) continue;
+      const heading = cleanHeading.toLowerCase();
       if (heading.includes('experience')) section = 'experience';
       else if (heading.includes('project')) section = 'projects';
       else if (heading.includes('education')) section = 'education';
       else if (heading.includes('skill')) section = 'skills';
       else if (heading.includes('summary')) section = 'summary';
       else section = 'other';
-      out.push(trimmed);
+      out.push(`## ${cleanHeading}`);
       continue;
     }
 
     if (trimmed.startsWith('# ')) {
-      out.push(`# ${normalizeInlinePunctuation(trimmed.slice(2))}`);
+      const cleanTitle = normalizeInlinePunctuation(trimmed.slice(2)).trim();
+      if (!cleanTitle) continue;
+      out.push(`# ${cleanTitle}`);
       continue;
     }
 
@@ -1043,7 +1053,10 @@ export function sanitizeResumeMarkdown(markdown: string): string {
         )
         .replace(/\(\s*\)/g, '')
         .trim();
-      heading = stripTrailingPlaceholderCompany(normalizeInlinePunctuation(heading));
+      heading = stripTrailingPlaceholderCompany(normalizeInlinePunctuation(heading))
+        .replace(/[,:;]+$/, '')
+        .trim();
+      if (!heading) continue;
       out.push(`### ${heading}`);
       continue;
     }
@@ -1057,15 +1070,23 @@ export function sanitizeResumeMarkdown(markdown: string): string {
           .replace(/\*\*([^*]+)\*\*\s*,\s*(?=\(|$)/g, '**$1** ')
           .replace(/,\s*(\([^)]+\))\s*$/g, ' $1')
           .replace(/\(\s*(\d{4})\s*[–—-]\s*\)/g, '($1 – Ongoing)')
-          .replace(/,\s*$/g, '')
-          .trim();
+          .replace(/,\s*$/g, '');
+      } else if (section === 'experience') {
+        content = stripTrailingPlaceholderCompany(content);
       }
       content = normalizeInlinePunctuation(content);
+      if (!content) continue;
       out.push(`${prefix}${content}`);
       continue;
     }
 
-    out.push(normalizeInlinePunctuation(trimmed));
+    const cleanedLine =
+      section === 'experience' || section === 'education' || section === 'header'
+        ? stripTrailingPlaceholderCompany(normalizeInlinePunctuation(trimmed))
+        : normalizeInlinePunctuation(trimmed);
+    if (cleanedLine) {
+      out.push(cleanedLine);
+    }
   }
 
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';

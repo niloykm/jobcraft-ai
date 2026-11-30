@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  buildFollowUpEmailDraft,
   buildGroundingProofAndDiff,
   buildInterviewPrepKit,
   buildResumeFilename,
@@ -61,6 +62,8 @@ import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { EntitlementNotice } from '@/components/EntitlementNotice';
 import { SegmentedTabs } from '@/components/motion/SegmentedTabs';
+import { PortalQuestionHelper } from '@/components/packets/PortalQuestionHelper';
+import { ResumeDiffInspector } from '@/components/packets/ResumeDiffInspector';
 import { ApplicationTracker } from '@/components/radar/ApplicationTracker';
 import {
   AUTH_UPDATED_EVENT,
@@ -279,6 +282,8 @@ export default function ApplicationPacketsPage() {
   const [groundingTab, setGroundingTab] = useState<GroundingTab>('proof');
   const [resumeFormat, setResumeFormat] = useState<ResumeFormat>('markdown');
   const [editingMarkdown, setEditingMarkdown] = useState(false);
+  const [highlightChanges, setHighlightChanges] = useState(false);
+  const [creatingFollowUp, setCreatingFollowUp] = useState(false);
 
   const [draftMarkdown, setDraftMarkdown] = useState('');
   const [draftCoverLetter, setDraftCoverLetter] = useState('');
@@ -466,55 +471,66 @@ export default function ApplicationPacketsPage() {
 
   const activeStatus: PacketStatus = normalizePacketStatus(activePacket?.status);
 
-  const { effectiveGroundingProof, effectiveDiffSummary } = useMemo(() => {
-    if (!activePacket) {
-      return { effectiveGroundingProof: [], effectiveDiffSummary: null };
-    }
-    if (
-      activePacket.groundingProof &&
-      activePacket.groundingProof.length > 0 &&
-      activePacket.diffSummary
-    ) {
-      return {
-        effectiveGroundingProof: activePacket.groundingProof,
-        effectiveDiffSummary: activePacket.diffSummary,
+  const { effectiveGroundingProof, effectiveDiffSummary, effectiveBulletGrounding } =
+    useMemo(() => {
+      if (!activePacket) {
+        return {
+          effectiveGroundingProof: [],
+          effectiveDiffSummary: null,
+          effectiveBulletGrounding: [],
+        };
+      }
+      if (
+        activePacket.groundingProof &&
+        activePacket.groundingProof.length > 0 &&
+        activePacket.diffSummary &&
+        activePacket.bulletGrounding
+      ) {
+        return {
+          effectiveGroundingProof: activePacket.groundingProof,
+          effectiveDiffSummary: activePacket.diffSummary,
+          effectiveBulletGrounding: activePacket.bulletGrounding,
+        };
+      }
+
+      const fallbackProfile: CandidateProfile = profile ?? {
+        id: 'cached-candidate',
+        fullName: extractCandidateNameFromMarkdown(draftMarkdown) || 'Candidate',
+        links: [],
+        summary: activePacket.tailoredSummary,
+        skills: activePacket.ats.matchedSkills,
+        experiences: [],
+        projects: [],
+        education: [],
+        updatedAt: activePacket.updatedAt,
       };
-    }
 
-    const fallbackProfile: CandidateProfile = profile ?? {
-      id: 'cached-candidate',
-      fullName: extractCandidateNameFromMarkdown(draftMarkdown) || 'Candidate',
-      links: [],
-      summary: activePacket.tailoredSummary,
-      skills: activePacket.ats.matchedSkills,
-      experiences: [],
-      projects: [],
-      education: [],
-      updatedAt: activePacket.updatedAt,
-    };
+      const computed = buildGroundingProofAndDiff({
+        profile: fallbackProfile,
+        job: {
+          title: activePacket.jobTitle,
+          company: activePacket.company,
+          requiredSkills: activePacket.ats.matchedSkills,
+          niceToHaveSkills: activePacket.ats.missingNiceToHaveSkills,
+        },
+        ats: activePacket.ats,
+        rankedProjects: fallbackProfile.projects,
+        rankedSkills: fallbackProfile.skills,
+        tailoredSummary: activePacket.tailoredSummary,
+      });
 
-    const computed = buildGroundingProofAndDiff({
-      profile: fallbackProfile,
-      job: {
-        title: activePacket.jobTitle,
-        company: activePacket.company,
-        requiredSkills: activePacket.ats.matchedSkills,
-        niceToHaveSkills: activePacket.ats.missingNiceToHaveSkills,
-      },
-      ats: activePacket.ats,
-      rankedProjects: fallbackProfile.projects,
-      rankedSkills: fallbackProfile.skills,
-      tailoredSummary: activePacket.tailoredSummary,
-    });
-
-    return {
-      effectiveGroundingProof:
-        activePacket.groundingProof && activePacket.groundingProof.length > 0
-          ? activePacket.groundingProof
-          : computed.groundingProof,
-      effectiveDiffSummary: activePacket.diffSummary ?? computed.diffSummary,
-    };
-  }, [activePacket, profile, draftMarkdown]);
+      return {
+        effectiveGroundingProof:
+          activePacket.groundingProof && activePacket.groundingProof.length > 0
+            ? activePacket.groundingProof
+            : computed.groundingProof,
+        effectiveDiffSummary: activePacket.diffSummary ?? computed.diffSummary,
+        effectiveBulletGrounding:
+          activePacket.bulletGrounding && activePacket.bulletGrounding.length > 0
+            ? activePacket.bulletGrounding
+            : computed.bulletGrounding,
+      };
+    }, [activePacket, profile, draftMarkdown]);
 
   const activeInterviewPrep = useMemo(() => {
     if (!activePacket) return null;
@@ -905,6 +921,72 @@ export default function ApplicationPacketsPage() {
     }
   }
 
+  async function handleCreateFollowUpGmailDraft() {
+    if (!activePacket) return;
+    setCreatingFollowUp(true);
+    setError(null);
+    setEntitlementError(null);
+    setGmailNotice(null);
+
+    try {
+      const followUp = buildFollowUpEmailDraft({
+        packet: activePacket,
+        profile,
+        daysFromNow: 5,
+      });
+
+      if (!draftFollowUpDate) {
+        setDraftFollowUpDate(followUp.suggestedDate);
+      }
+
+      const recipient = draftEmailRecipient.trim();
+      if (gmailStatus?.connected) {
+        const res = await createGmailDraft({
+          to: recipient || undefined,
+          subject: followUp.subject,
+          body: followUp.body,
+        });
+        setGmailDraftResult({
+          ...res,
+          filename: '5-day follow-up draft',
+        });
+        setGmailNotice(
+          `Created 5-day follow-up Gmail draft (${followUp.suggestedDate}). Review and send in Gmail when ready.`
+        );
+        window.open(res.gmailDraftUrl, '_blank', 'noopener,noreferrer');
+      } else {
+        const followUpUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
+          recipient
+        )}&su=${encodeURIComponent(followUp.subject)}&body=${encodeURIComponent(
+          followUp.body
+        )}`;
+        await tryCopySilent(
+          `${recipient ? `To: ${recipient}\n` : ''}Subject: ${followUp.subject}\n\n${followUp.body}`
+        );
+        window.open(followUpUrl, '_blank', 'noopener,noreferrer');
+        setGmailNotice(
+          `Opened 5-day follow-up compose (${followUp.suggestedDate}) and copied the follow-up message.`
+        );
+      }
+    } catch (err) {
+      if (isEntitlementError(err)) {
+        setEntitlementError(err);
+      } else if (isGmailAuthError(err)) {
+        const refreshedStatus = await fetchGmailStatus().catch(() => null);
+        if (refreshedStatus) setGmailStatus(refreshedStatus);
+        setError(err.message);
+      } else {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to create 5-day follow-up draft.'
+        );
+      }
+    } finally {
+      setCreatingFollowUp(false);
+    }
+  }
+
   async function copyValue(key: string, value: string) {
     setError(null);
     try {
@@ -1002,7 +1084,13 @@ export default function ApplicationPacketsPage() {
     gmailStatus?.accountEmail || authSession?.user?.email;
 
   return (
-    <div className="space-y-6">
+    <div
+      className={
+        activePacket && viewMode === 'studio'
+          ? 'space-y-6 pb-24 lg:pb-0'
+          : 'space-y-6'
+      }
+    >
       <section className="flex flex-col gap-4 border-b border-[var(--border-subtle)] pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div className="max-w-2xl space-y-1.5">
           <p className="font-mono text-xs font-medium uppercase tracking-wider text-[var(--accent-primary)]">
@@ -1869,7 +1957,7 @@ export default function ApplicationPacketsPage() {
                   { value: 'email', label: 'Email Draft' },
                   {
                     value: 'checklist',
-                    label: 'Prompt Checklist',
+                    label: 'Portal Q&A',
                     count: activePacket.promptChecklist.length,
                   },
                   {
@@ -1948,6 +2036,22 @@ export default function ApplicationPacketsPage() {
                             </button>
                           )}
 
+                          {resumeFormat === 'markdown' && !editingMarkdown && (
+                            <button
+                              type="button"
+                              aria-pressed={highlightChanges}
+                              onClick={() => setHighlightChanges((prev) => !prev)}
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                                highlightChanges
+                                  ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                                  : 'border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:border-[var(--accent-primary)]'
+                              }`}
+                            >
+                              <GitCompare className="h-3.5 w-3.5" />
+                              <span>Highlight Changes</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => void copyValue('resume', activeResumeText)}
@@ -2006,6 +2110,13 @@ export default function ApplicationPacketsPage() {
                               onChange={(e) => setDraftMarkdown(e.target.value)}
                               aria-label="Edit tailored Markdown resume"
                               className="w-full rounded-lg border border-[var(--accent-primary)] bg-[var(--bg-canvas)] p-4 font-mono text-xs leading-relaxed text-[var(--text-primary)]"
+                            />
+                          ) : resumeFormat === 'markdown' && highlightChanges ? (
+                            <ResumeDiffInspector
+                              packet={activePacket}
+                              profile={profile}
+                              draftMarkdown={draftMarkdown}
+                              bulletGrounding={effectiveBulletGrounding}
                             />
                           ) : (
                             <pre className="max-h-[520px] overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-[var(--text-primary)]">
@@ -2359,6 +2470,20 @@ export default function ApplicationPacketsPage() {
 
                         <button
                           type="button"
+                          disabled={creatingFollowUp}
+                          onClick={() => void handleCreateFollowUpGmailDraft()}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)] disabled:opacity-60"
+                        >
+                          {creatingFollowUp ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Calendar className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                          )}
+                          <span>Create 5-Day Follow-Up Gmail Draft</span>
+                        </button>
+
+                        <button
+                          type="button"
                           disabled={saving}
                           onClick={() => void handleSaveEdits()}
                           className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)] disabled:opacity-60"
@@ -2385,39 +2510,70 @@ export default function ApplicationPacketsPage() {
                   )}
 
                   {kitTab === 'checklist' && (
-                    <div className="space-y-3">
+                    <div className="space-y-4">
+                      <PortalQuestionHelper
+                        packet={activePacket}
+                        profile={profile}
+                        onAnswered={(updatedPacket) => {
+                          setPackets((prev) =>
+                            prev.map((item) =>
+                              item.id === updatedPacket.id ? updatedPacket : item
+                            )
+                          );
+                        }}
+                        onCopy={copyValue}
+                        copiedKey={copiedKey}
+                      />
+
                       {activePacket.promptChecklist.length === 0 ? (
                         <p className="text-sm text-[var(--text-muted)]">
-                          No screening prompt responses generated for this packet.
+                          No screening prompt responses generated for this packet yet.
                         </p>
                       ) : (
-                        activePacket.promptChecklist.map((item, idx) => (
-                          <div
-                            key={`prompt-${idx}`}
-                            className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
-                                {item.prompt}
-                              </h3>
-                              <button
-                                type="button"
-                                onClick={() => void copyValue(`chk-${idx}`, item.answer)}
-                                className="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium hover:border-[var(--accent-primary)]"
-                              >
-                                {copiedKey === `chk-${idx}` ? (
-                                  <Check className="h-3 w-3 text-[var(--success)]" />
-                                ) : (
-                                  <Copy className="h-3 w-3" />
-                                )}
-                                <span>{copiedKey === `chk-${idx}` ? 'Copied' : 'Copy'}</span>
-                              </button>
+                        <div className="space-y-3">
+                          {activePacket.promptChecklist.map((item, idx) => (
+                            <div
+                              key={`prompt-${idx}`}
+                              className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
+                                  {item.prompt}
+                                </h3>
+                                <button
+                                  type="button"
+                                  onClick={() => void copyValue(`chk-${idx}`, item.answer)}
+                                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium hover:border-[var(--accent-primary)]"
+                                >
+                                  {copiedKey === `chk-${idx}` ? (
+                                    <Check className="h-3 w-3 text-[var(--success)]" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" />
+                                  )}
+                                  <span>{copiedKey === `chk-${idx}` ? 'Copied' : 'Copy'}</span>
+                                </button>
+                              </div>
+                              <p className="text-sm leading-relaxed text-[var(--text-primary)]">
+                                {item.answer}
+                              </p>
+                              {item.evidenceUsed && item.evidenceUsed.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-2">
+                                  <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                                    Evidence:
+                                  </span>
+                                  {item.evidenceUsed.map((ev, evIdx) => (
+                                    <span
+                                      key={`chk-${idx}-ev-${evIdx}`}
+                                      className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]"
+                                    >
+                                      {ev.label}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                             </div>
-                            <p className="text-sm leading-relaxed text-[var(--text-primary)]">
-                              {item.answer}
-                            </p>
-                          </div>
-                        ))
+                          ))}
+                        </div>
                       )}
                     </div>
                   )}
@@ -2620,15 +2776,37 @@ export default function ApplicationPacketsPage() {
                           </div>
                         )}
 
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() => void handleSaveEdits()}
-                          className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
-                        >
-                          <Save className="h-3.5 w-3.5" />
-                          <span>{saving ? 'Saving...' : 'Save Notes & Follow-Up'}</span>
-                        </button>
+                        {gmailNotice && (
+                          <div className="rounded-lg border border-[var(--accent-primary)]/30 bg-[var(--accent-soft)] px-3.5 py-2.5 text-xs text-[var(--accent-primary)]">
+                            {gmailNotice}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => void handleSaveEdits()}
+                            className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
+                          >
+                            <Save className="h-3.5 w-3.5" />
+                            <span>{saving ? 'Saving...' : 'Save Notes & Follow-Up'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={creatingFollowUp}
+                            onClick={() => void handleCreateFollowUpGmailDraft()}
+                            className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-4 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)] disabled:opacity-60"
+                          >
+                            {creatingFollowUp ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Calendar className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                            )}
+                            <span>Create 5-Day Follow-Up Gmail Draft</span>
+                          </button>
+                        </div>
                       </section>
                     </div>
                   )}
@@ -2641,6 +2819,43 @@ export default function ApplicationPacketsPage() {
             </motion.div>
           )}
         </AnimatePresence>
+      )}
+
+      {viewMode === 'studio' && activePacket && (
+        <div className="lg:hidden fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95 px-3 py-2.5 backdrop-blur supports-[backdrop-filter]:bg-[var(--bg-canvas)]/85">
+          <div className="mx-auto flex max-w-2xl items-center gap-2">
+            <button
+              type="button"
+              disabled={gmailStage !== 'idle'}
+              onClick={() =>
+                void handleOneClickPrepareGmailDraft({ switchToEmailTab: true })
+              }
+              className="inline-flex min-h-[42px] min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
+            >
+              {gmailStage !== 'idle' ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+              ) : (
+                <Paperclip className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">Download PDF &amp; Open Gmail Draft</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void copyValue('resume-mobile', activeResumeText)}
+              className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
+            >
+              {copiedKey === 'resume-mobile' ? (
+                <Check className="h-3.5 w-3.5 text-[var(--success)]" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {copiedKey === 'resume-mobile' ? 'Copied' : 'Copy Resume'}
+              </span>
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -104,6 +104,6 @@ export function loadMonorepoRootEnv(startDir?: string): void {
 }
 
 export function ensureEnvLoaded(): void {
-  if (defaultEnvLoaded) return;
+  if (defaultEnvLoaded || process.env.JOBCRAFT_DISABLE_DOTENV === '1') return;
   loadMonorepoRootEnv();
 }

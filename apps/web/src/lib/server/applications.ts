@@ -5,12 +5,16 @@ import {
   buildAtsLatex,
   buildAtsMarkdown,
   buildAtsPlainText,
+  buildDeterministicPortalAnswer,
   buildGroundingProofAndDiff,
   buildInterviewPrepKit,
   guardEducationClaims,
   isPlaceholderCompany,
   normalizeInlinePunctuation,
+  resolveModelRoutingConfig,
   stripTrailingPlaceholderCompany,
+  type AnswerPortalQuestionRequest,
+  type AnswerPortalQuestionResponse,
   type ApplicationPacket,
   type AtsMatchBreakdown,
   type CandidateProfile,
@@ -24,6 +28,7 @@ import {
 } from '@jobcraft/shared';
 import {
   DEFAULT_WORKSPACE_KEY,
+  getStoredApplicationById,
   getStoredJobById,
   getStoredProfile,
   saveStoredApplication,
@@ -478,8 +483,7 @@ export async function generateApplicationPacket(
   const rankedSkills = rankSkills(profile.skills, ats.matchedSkills);
 
   const apiKey = process.env.GEMINI_API_KEY?.trim();
-  const generationModel =
-    process.env.GEMINI_GENERATION_MODEL?.trim() || 'gemini-2.5-pro';
+  const { generationModel } = resolveModelRoutingConfig(process.env);
 
   let generationMode: 'gemini' | 'deterministic' = 'deterministic';
   let modelUsed: string | undefined;
@@ -501,12 +505,12 @@ export async function generateApplicationPacket(
       modelUsed = generationModel;
     } catch {
       notes.push(
-        'AI tailoring was unavailable for this request; completed cleanly with the built-in grounded engine.'
+        'AI tailoring was unavailable for this request; generated directly from your verified resume and GitHub evidence.'
       );
     }
   } else {
     notes.push(
-      'Generated with the built-in grounded engine using your verified profile and job requirements.'
+      'Generated directly from your verified profile and job requirements.'
     );
   }
 
@@ -564,15 +568,16 @@ export async function generateApplicationPacket(
     rankedSkills,
   };
 
-  const { groundingProof, diffSummary } = buildGroundingProofAndDiff({
-    profile,
-    job,
-    ats,
-    rankedProjects,
-    rankedSkills,
-    tailoredSummary,
-    formattingFixesApplied,
-  });
+  const { groundingProof, diffSummary, bulletGrounding } =
+    buildGroundingProofAndDiff({
+      profile,
+      job,
+      ats,
+      rankedProjects,
+      rankedSkills,
+      tailoredSummary,
+      formattingFixesApplied,
+    });
 
   const deterministicInterview = buildInterviewPrepKit({
     profile,
@@ -624,6 +629,7 @@ export async function generateApplicationPacket(
     status: 'draft_ready',
     statusUpdatedAt: now,
     groundingProof,
+    bulletGrounding,
     diffSummary,
     interviewPrep,
     radarJobId: options?.radarJobId,
@@ -632,4 +638,128 @@ export async function generateApplicationPacket(
   };
 
   return saveStoredApplication(packet, workspaceKey);
+}
+
+export async function answerApplicationPortalQuestion(
+  packetId: string,
+  dto: AnswerPortalQuestionRequest,
+  workspaceKey = DEFAULT_WORKSPACE_KEY
+): Promise<AnswerPortalQuestionResponse> {
+  const question = dto.question?.trim() ?? '';
+  if (question.length < 3 || question.length > 1000) {
+    throw new Error('Enter a screening question between 3 and 1000 characters.');
+  }
+
+  const packet = getStoredApplicationById(packetId, workspaceKey) ?? dto.packet;
+  if (!packet) {
+    throw new Error('Application packet not found. Generate or open a packet first.');
+  }
+
+  const profile = dto.profile ?? getStoredProfile(workspaceKey);
+  const tone = dto.tone === 'detailed' ? 'detailed' : 'concise';
+  const deterministic = buildDeterministicPortalAnswer({
+    question,
+    profile,
+    packet,
+    tone,
+    maxWords: dto.maxWords,
+  });
+
+  let finalAnswer = deterministic.answer;
+  let mode: 'gemini' | 'grounded' = 'grounded';
+
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const { questionModel } = resolveModelRoutingConfig(process.env);
+  if (apiKey && profile) {
+    try {
+      const ai = new GoogleGenAI({ apiKey });
+      const evidenceBlock = {
+        fullName: profile.fullName,
+        summary: profile.summary,
+        matchedSkills: packet.ats.matchedSkills,
+        adjacentSkills: packet.ats.adjacentSkills,
+        missingRequiredSkills: packet.ats.missingRequiredSkills,
+        experiences: profile.experiences.slice(0, 4),
+        projects: profile.projects.slice(0, 5).map((p) => ({
+          name: p.name,
+          url: p.url,
+          technologies: p.technologies,
+          highlights: p.highlights,
+          description: p.description,
+        })),
+        education: profile.education,
+      };
+      const wordTarget = dto.maxWords ?? (tone === 'concise' ? 120 : 200);
+      const prompt = [
+        'Write a crisp, first-person answer to a job portal screening question.',
+        'STRICT GROUNDING RULES:',
+        '1. Use ONLY employers, roles, projects, URLs, skills, and facts from VERIFIED_EVIDENCE.',
+        '2. NEVER claim skills listed under missingRequiredSkills; frame honest ramp-up via adjacentSkills if asked.',
+        '3. Preserve ongoing/incomplete degree status without inventing completion dates.',
+        `4. Keep response around or under ${wordTarget} words, plain prose (no markdown bullet lists unless concise).`,
+        '',
+        `TARGET_ROLE: ${packet.jobTitle} at ${packet.company}`,
+        `QUESTION: ${question}`,
+        `VERIFIED_EVIDENCE:\n${JSON.stringify(evidenceBlock, null, 2)}`,
+      ].join('\n');
+
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: questionModel,
+          contents: prompt,
+          config: { temperature: 0.2 },
+        }),
+        10000,
+        'Gemini portal question answer'
+      );
+      const rawText = response.text?.trim();
+      if (rawText) {
+        const guarded = guardEducationClaims(
+          stripTrailingPlaceholderCompany(normalizeInlinePunctuation(rawText)),
+          profile.education
+        );
+        if (guarded.text.trim()) {
+          finalAnswer = guarded.text.trim();
+          mode = 'gemini';
+        }
+      }
+    } catch {
+      // keep deterministic grounded answer
+    }
+  }
+
+  const answeredAt = new Date().toISOString();
+  const wordCount = finalAnswer ? finalAnswer.split(/\s+/).filter(Boolean).length : 0;
+  const entry: PromptAnswer = {
+    prompt: question,
+    answer: finalAnswer,
+    evidenceUsed: deterministic.evidenceUsed,
+    answeredAt,
+  };
+
+  const nextChecklist = [
+    entry,
+    ...packet.promptChecklist.filter(
+      (item) => item.prompt.trim().toLowerCase() !== question.toLowerCase()
+    ),
+  ].slice(0, 20);
+
+  const updatedPacket = saveStoredApplication(
+    {
+      ...packet,
+      promptChecklist: nextChecklist,
+      updatedAt: answeredAt,
+    },
+    workspaceKey
+  );
+
+  return {
+    question,
+    answer: finalAnswer,
+    evidenceUsed: deterministic.evidenceUsed,
+    wordCount,
+    answeredAt,
+    mode,
+    packet: updatedPacket,
+  };
 }

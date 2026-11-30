@@ -22,6 +22,38 @@ export interface AccentPalette {
   soft: string;
 }
 
+export interface ModelRoutingConfig {
+  extractionModel: string;
+  radarModel: string;
+  generationModel: string;
+  questionModel: string;
+}
+
+/**
+ * Resolves model routing tiers from environment variables.
+ * - `extractionModel` / `radarModel` / `questionModel`: Gemini 4 Hydrogen (fast intake, scoring & Q&A)
+ * - `generationModel`: Gemini 4 Neon (deep application packet synthesis)
+ */
+export function resolveModelRoutingConfig(
+  env: Record<string, string | undefined> = (
+    globalThis as { process?: { env?: Record<string, string | undefined> } }
+  ).process?.env ?? {}
+): ModelRoutingConfig {
+  const extractionModel =
+    env.GEMINI_EXTRACTION_MODEL?.trim() || 'gemini-4-hydrogen';
+  const radarModel = env.GEMINI_RADAR_MODEL?.trim() || 'gemini-4-hydrogen';
+  const generationModel =
+    env.GEMINI_GENERATION_MODEL?.trim() || 'gemini-4-neon';
+  const questionModel = env.GEMINI_QUESTION_MODEL?.trim() || extractionModel;
+
+  return {
+    extractionModel,
+    radarModel,
+    generationModel,
+    questionModel,
+  };
+}
+
 export const DEFAULT_BRAND_CONFIG: BrandConfig = {
   productName: 'JobCraft ATS',
   tagline: 'Intake & Packet Workbench',

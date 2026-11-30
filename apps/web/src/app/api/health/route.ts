@@ -1,6 +1,7 @@
 import {
   resolveAuthSessionSecretStatus,
   resolveBrandConfig,
+  resolveModelRoutingConfig,
   resolveOtpDeliveryMode,
   type HealthResponse,
 } from '@jobcraft/shared';
@@ -22,6 +23,7 @@ export async function GET(req: Request): Promise<NextResponse<HealthResponse>> {
     requestOrigin: origin,
   });
   const secretStatus = resolveAuthSessionSecretStatus(process.env);
+  const models = resolveModelRoutingConfig(process.env);
 
   return NextResponse.json(
     {
@@ -29,12 +31,9 @@ export async function GET(req: Request): Promise<NextResponse<HealthResponse>> {
       brandName: brand.productName,
       entitlementMode: getEntitlementMode(),
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
-      extractionModel:
-        process.env.GEMINI_EXTRACTION_MODEL?.trim() || 'gemini-2.5-flash',
-      generationModel:
-        process.env.GEMINI_GENERATION_MODEL?.trim() || 'gemini-2.5-pro',
-      radarModel:
-        process.env.GEMINI_RADAR_MODEL?.trim() || 'gemini-4-hydrogen',
+      extractionModel: models.extractionModel,
+      generationModel: models.generationModel,
+      radarModel: models.radarModel,
       githubTokenConfigured: Boolean(process.env.GITHUB_TOKEN?.trim()),
       gmailConfigured: gmailStatus.connected,
       gmailOauthConfigured: gmailStatus.oauthConfigured,

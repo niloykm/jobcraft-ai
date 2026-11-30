@@ -564,9 +564,12 @@ export function ApplicationTracker({
                             {job.sourceLabel}
                           </span>
                           {job.score.scoringMode === 'gemini' && (
-                            <span className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--accent-primary)]">
+                            <span
+                              title={job.score.modelUsed || 'AI-assisted fit evaluation'}
+                              className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--accent-primary)]"
+                            >
                               <Sparkles className="h-3 w-3" />
-                              <span>{job.score.modelUsed || 'Gemini 4 Hydrogen'}</span>
+                              <span>AI Match</span>
                             </span>
                           )}
                         </div>
