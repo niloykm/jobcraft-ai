@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import type {
   ApplicationPacket,
+  JobSearchProviderInfo,
   RadarDigestResponse,
   RadarJobRecord,
   RadarNotification,
@@ -37,15 +38,25 @@ import {
   UpdateRadarJobDto,
   UpdateRadarPreferencesDto,
 } from './dto/radar.dto';
+import { RadarProvidersService } from './radar-providers.service';
 import { RadarService } from './radar.service';
 
 @Controller('radar')
 export class RadarController {
   constructor(
     private readonly radarService: RadarService,
+    private readonly radarProviders: RadarProvidersService,
     private readonly authService: AuthService,
     private readonly storage: StorageService
   ) {}
+
+  @Get('providers')
+  getProviders(
+    @Res({ passthrough: true }) res: Response
+  ): { providers: JobSearchProviderInfo[] } {
+    res.setHeader('Cache-Control', 'no-store');
+    return { providers: this.radarProviders.getProviderStatus() };
+  }
 
   @Get('state')
   getState(

@@ -9,7 +9,11 @@ import {
   buildGroundingProofAndDiff,
   buildInterviewPrepKit,
   buildTransparentMatchBreakdown,
+  buildJobSearchQuery,
+  canonicalizeJobUrl,
   createEntitlementService,
+  deduplicateRadarCandidates,
+  deduplicateRadarJobRecords,
   DEFAULT_RADAR_PREFERENCES,
   detectEmploymentType,
   detectRequiredYearsExperience,
@@ -18,7 +22,10 @@ import {
   EMPTY_RADAR_CLIENT_FILTERS,
   evaluateRadarFilters,
   extractSalaryInfo,
+  GoogleJobsSearchAdapter,
   isJobRemoteBangladeshCompatible,
+  LinkedInJobsSearchAdapter,
+  listJobSearchProviderStatus,
   matchesLocationTag,
   normalizePacketStatus,
   normalizeRadarPreferences,
@@ -54,6 +61,8 @@ import {
 import { PATCH as patchApplicationRoute } from '../apps/web/src/app/api/applications/[id]/route';
 import { POST as generatePacketRoute } from '../apps/web/src/app/api/applications/generate/route';
 import { POST as answerPortalQuestionRoute } from '../apps/web/src/app/api/applications/[id]/answer-question/route';
+import { GET as getRadarProvidersRoute } from '../apps/web/src/app/api/radar/providers/route';
+import { PATCH as patchRadarJobRoute } from '../apps/web/src/app/api/radar/jobs/[id]/route';
 
 async function withIsolatedStore(
   envOverrides: Record<string, string | undefined>,
@@ -714,5 +723,304 @@ test('buildTransparentMatchBreakdown and 5-stage PacketStatus interview sync sta
     assert.equal(syncedRadar?.bucket, 'applied');
     assert.equal(syncedRadar?.followUpStatus, 'interviewing');
     assert.equal(syncedRadar?.followUpDate, '2026-12-10');
+  });
+});
+
+test('Google & LinkedIn search adapters handle unconfigured, live normalization, rate limits, SSRF, and dedupe', async () => {
+  const googleAdapter = new GoogleJobsSearchAdapter();
+  const linkedInAdapter = new LinkedInJobsSearchAdapter();
+  const prefs = normalizeRadarPreferences({
+    ...DEFAULT_RADAR_PREFERENCES,
+    techStacks: ['Next.js', 'TypeScript'],
+    locations: ['Remote'],
+    workModes: ['remote'],
+    postedWithinDays: 7,
+  });
+  const query = buildJobSearchQuery(prefs);
+
+  // Unconfigured returns clean unconfigured status with zero fabricated jobs
+  const gUnconf = await googleAdapter.search(query, prefs, {
+    env: {},
+    userAgent: 'jobcraft-test',
+  });
+  assert.equal(gUnconf[0]?.status, 'unconfigured');
+  assert.equal(gUnconf[0]?.jobs.length, 0);
+
+  const lUnconf = await linkedInAdapter.search(query, prefs, {
+    env: {},
+    userAgent: 'jobcraft-test',
+  });
+  assert.equal(lUnconf[0]?.status, 'unconfigured');
+  assert.equal(lUnconf[0]?.jobs.length, 0);
+
+  // SerpApi live normalization
+  const serpFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        jobs_results: [
+          {
+            job_id: 'serp-101',
+            title: 'Senior Full-Stack Engineer (Next.js / NestJS)',
+            company_name: 'CloudScale Corp',
+            location: 'Remote',
+            description:
+              'Full-time remote engineer using TypeScript, Next.js, NestJS, and PostgreSQL. Apply at careers@cloudscale.dev',
+            detected_extensions: {
+              posted_at: '2 days ago',
+              schedule_type: 'Full-time',
+              work_from_home: true,
+            },
+            apply_options: [
+              {
+                link: 'https://cloudscale.dev/careers/fullstack?utm_source=google_jobs',
+              },
+            ],
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )) as unknown as typeof fetch;
+
+  const gSerp = await googleAdapter.search(query, prefs, {
+    env: { SERPAPI_API_KEY: 'test-serp-key' },
+    userAgent: 'jobcraft-test',
+    fetchImpl: serpFetch,
+  });
+  assert.equal(gSerp[0]?.status, 'ok');
+  assert.equal(gSerp[0]?.jobs.length, 1);
+  assert.equal(gSerp[0]?.jobs[0]?.source, 'google_jobs');
+  assert.equal(gSerp[0]?.jobs[0]?.workMode, 'remote');
+  assert.equal(gSerp[0]?.jobs[0]?.applicationEmail, 'careers@cloudscale.dev');
+
+  // HTTP 429 maps cleanly to rate_limited
+  const rateLimitFetch = (async () =>
+    new Response('Too Many Requests', { status: 429 })) as unknown as typeof fetch;
+  const gRate = await googleAdapter.search(query, prefs, {
+    env: { JSEARCH_API_KEY: 'test-jsearch-key' },
+    userAgent: 'jobcraft-test',
+    fetchImpl: rateLimitFetch,
+  });
+  assert.equal(gRate[0]?.status, 'rate_limited');
+  assert.equal(gRate[0]?.jobs.length, 0);
+
+  // SSRF protection on custom proxy URLs
+  const gSsrf = await googleAdapter.search(query, prefs, {
+    env: {
+      GOOGLE_JOBS_PROVIDER: 'custom',
+      GOOGLE_JOBS_API_URL: 'http://127.0.0.1:8080/internal',
+    },
+    userAgent: 'jobcraft-test',
+  });
+  assert.equal(gSsrf[0]?.status, 'error');
+
+  const lSsrf = await linkedInAdapter.search(query, prefs, {
+    env: {
+      LINKEDIN_JOBS_PROVIDER: 'custom',
+      LINKEDIN_JOBS_API_URL: 'http://localhost:4000/private',
+    },
+    userAgent: 'jobcraft-test',
+  });
+  assert.equal(lSsrf[0]?.status, 'error');
+
+  // JSearch LinkedIn filtering + custom endpoint normalization
+  const jsearchFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        data: [
+          {
+            job_id: 'li-999',
+            job_title: 'Staff TypeScript Engineer',
+            employer_name: 'CloudScale Corp',
+            job_city: 'Remote',
+            job_is_remote: true,
+            job_publisher: 'LinkedIn',
+            job_description:
+              'Remote contract building Next.js, TypeScript, and Docker systems.',
+            job_apply_link:
+              'https://www.linkedin.com/jobs/view/4029182736/?trk=public_jobs_apply',
+            job_posted_at_datetime_utc: new Date().toISOString(),
+          },
+          {
+            job_id: 'other-1',
+            job_title: 'Other Board Role',
+            employer_name: 'OtherCo',
+            job_publisher: 'Indeed',
+            job_description: 'React role.',
+            job_apply_link: 'https://indeed.com/viewjob?jk=123',
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )) as unknown as typeof fetch;
+
+  const lJsearch = await linkedInAdapter.search(query, prefs, {
+    env: { LINKEDIN_JOBS_PROVIDER: 'jsearch', JSEARCH_API_KEY: 'test-js-key' },
+    userAgent: 'jobcraft-test',
+    fetchImpl: jsearchFetch,
+  });
+  assert.equal(lJsearch[0]?.status, 'ok');
+  assert.equal(lJsearch[0]?.jobs.length, 1);
+  assert.equal(lJsearch[0]?.jobs[0]?.source, 'linkedin_jobs');
+  assert.equal(
+    canonicalizeJobUrl(lJsearch[0]?.jobs[0]?.applicationLink),
+    'https://www.linkedin.com/jobs/view/4029182736'
+  );
+
+  // Deduplication across canonical URL & (company, title)
+  const firstCandidate = gSerp[0]!.jobs[0]!;
+  const dupByUrl = {
+    ...firstCandidate,
+    fingerprint: 'remotive:dup-1',
+    source: 'remotive' as const,
+    sourceLabel: 'Remotive',
+    applicationLink: 'https://cloudscale.dev/careers/fullstack/',
+  };
+  const deduped = deduplicateRadarCandidates([dupByUrl, firstCandidate]);
+  assert.equal(deduped.length, 1);
+  assert.equal(deduped[0]?.source, 'google_jobs');
+
+  // Provider status helper reports unconfigured when env is empty
+  const providerList = listJobSearchProviderStatus({});
+  const gInfo = providerList.find((p) => p.id === 'google_jobs');
+  const lInfo = providerList.find((p) => p.id === 'linkedin_jobs');
+  assert.equal(gInfo?.configured, false);
+  assert.equal(lInfo?.configured, false);
+});
+
+test('postedWithinDays filter and PATCH /api/radar/jobs/:id saved bookmark persistence work cleanly', async () => {
+  const recentIso = new Date(Date.now() - 2 * 86_400_000).toISOString();
+  const staleIso = new Date(Date.now() - 21 * 86_400_000).toISOString();
+
+  const recentEval = evaluateRadarFilters(
+    {
+      title: 'Full-Stack Next.js Engineer',
+      company: 'Acme Cloud',
+      location: 'Remote',
+      workMode: 'remote',
+      rawText: 'TypeScript Next.js NestJS PostgreSQL',
+      requiredSkills: ['TypeScript', 'Next.js'],
+      niceToHaveSkills: [],
+      publishedAt: recentIso,
+    },
+    { ...EMPTY_RADAR_CLIENT_FILTERS, postedWithinDays: 7 },
+    { mode: 'live' }
+  );
+  assert.equal(recentEval.passed, true);
+
+  const staleEval = evaluateRadarFilters(
+    {
+      title: 'Full-Stack Next.js Engineer',
+      company: 'Acme Cloud',
+      location: 'Remote',
+      workMode: 'remote',
+      rawText: 'TypeScript Next.js NestJS PostgreSQL',
+      requiredSkills: ['TypeScript', 'Next.js'],
+      niceToHaveSkills: [],
+      publishedAt: staleIso,
+    },
+    { ...EMPTY_RADAR_CLIENT_FILTERS, postedWithinDays: 7 },
+    { mode: 'live' }
+  );
+  assert.equal(staleEval.passed, false);
+
+  await withIsolatedStore({ ENTITLEMENT_MODE: 'open' }, async () => {
+    const workspaceKey = 'default';
+    const jobRecord: RadarJobRecord = {
+      id: 'radar-save-1',
+      fingerprint: 'queued_jd:save-1',
+      source: 'queued_jd',
+      sourceLabel: 'Pasted JD',
+      title: 'Next.js Engineer',
+      company: 'OrbitStack',
+      location: 'Remote',
+      workMode: 'remote',
+      discoveredAt: new Date().toISOString(),
+      scannedAt: new Date().toISOString(),
+      rawText: 'TypeScript Next.js',
+      requiredSkills: ['TypeScript', 'Next.js'],
+      niceToHaveSkills: [],
+      responsibilities: [],
+      bucket: 'eligible',
+      actionStatus: 'new_match',
+      score: {
+        eligibilityScore: 84,
+        atsReadinessScore: 86,
+        scoringMode: 'deterministic',
+        matchedSkills: ['TypeScript', 'Next.js'],
+        adjacentSkills: [],
+        missingRequiredSkills: [],
+        missingNiceToHaveSkills: [],
+        matchedKeywords: ['Next.js'],
+        excludedHits: [],
+        workModeMatched: true,
+        matchReasons: [],
+        filterReasons: [],
+      },
+    };
+    upsertStoredRadarJob(jobRecord, workspaceKey);
+
+    const saveReq = new Request(
+      'http://localhost:3000/api/radar/jobs/radar-save-1',
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ saved: true }),
+      }
+    );
+    const saveRes = await patchRadarJobRoute(saveReq, {
+      params: Promise.resolve({ id: 'radar-save-1' }),
+    });
+    assert.equal(saveRes.status, 200);
+    const savedBody = (await saveRes.json()) as RadarJobRecord;
+    assert.equal(savedBody.saved, true);
+    assert.ok(savedBody.savedAt);
+
+    const unsaveReq = new Request(
+      'http://localhost:3000/api/radar/jobs/radar-save-1',
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ saved: false }),
+      }
+    );
+    const unsaveRes = await patchRadarJobRoute(unsaveReq, {
+      params: Promise.resolve({ id: 'radar-save-1' }),
+    });
+    assert.equal(unsaveRes.status, 200);
+    const unsavedBody = (await unsaveRes.json()) as RadarJobRecord;
+    assert.equal(unsavedBody.saved, false);
+
+    const providersRes = await getRadarProvidersRoute();
+    assert.equal(providersRes.status, 200);
+    const providersBody = (await providersRes.json()) as {
+      providers: Array<{ id: string; configured: boolean }>;
+    };
+    assert.ok(providersBody.providers.some((p) => p.id === 'google_jobs'));
+    assert.ok(providersBody.providers.some((p) => p.id === 'linkedin_jobs'));
+
+    const dupRecords = deduplicateRadarJobRecords([
+      {
+        ...jobRecord,
+        id: 'dup-intake-1',
+        fingerprint: 'intake:dup-1',
+        source: 'intake',
+        sourceLabel: 'Job Intake',
+        saved: true,
+        savedAt: new Date().toISOString(),
+      },
+      {
+        ...jobRecord,
+        id: 'dup-queued-1',
+        fingerprint: 'queued_jd:dup-1',
+        source: 'queued_jd',
+        sourceLabel: 'Pasted JD',
+        packetId: 'pkt-123',
+        saved: false,
+      },
+    ]);
+    assert.equal(dupRecords.length, 1);
+    assert.equal(dupRecords[0]?.id, 'dup-queued-1');
+    assert.equal(dupRecords[0]?.packetId, 'pkt-123');
+    assert.equal(dupRecords[0]?.saved, true);
   });
 });

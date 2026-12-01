@@ -6,7 +6,7 @@ White-label-ready design system adapted from `~/.gemini/GEMINI.md` for a commerc
 - **Domain:** Job-post parsing (pasted descriptions, LinkedIn/Facebook/web URLs), candidate resume + GitHub grounding, ATS keyword alignment, and application packet studio.
 - **Canonical Routes:**
   - `/` — Step 1: Job Post Intake, Metadata Detection, Live ATS Preview & Grounded Match Breakdown
-  - `/radar` — Automated Job Radar, Multi-Select Filters & Search Presets, Eligibility Matcher, Auto-Draft & 3-Tab Application Tracker (`Applied`, `Eligible Queue`, `Filtered`)
+  - `/radar` — Filter-First Job Radar, Modular Search Providers (`Google Jobs`, `LinkedIn Jobs`, Public & ATS Boards), Eligibility Matcher, and 4-Tab Application Tracker (`Matches`, `Saved`, `Applied`, `Filtered`)
   - `/candidate` — Step 2: Candidate & GitHub Grounding (`/profile` redirects cleanly to `/candidate`)
   - `/packets` — Step 3: ATS Alignment & Application Packet Studio (5-Stage Pipeline: `Ready`, `Drafted`, `Applied`, `Follow-Up Due`, `Interview` + Custom Portal Q&A + Integrated Application Tracker)
 - **Posture:** Calm commercial SaaS workbench — neutral slate-paper surfaces, crisp borders, high-contrast cobalt-ink primary actions (customizable via `NEXT_PUBLIC_BRAND_ACCENT`, which automatically derives `--accent-primary`, `--accent-hover`, and `--accent-soft`), and `tabular-nums` alignment metrics.

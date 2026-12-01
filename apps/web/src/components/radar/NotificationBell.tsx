@@ -205,7 +205,7 @@ export function NotificationBell() {
                   <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
                     No 80%+ matches discovered yet. Run{' '}
                     <strong className="text-[var(--text-primary)]">
-                      Scan Eligible Jobs
+                      Scan Jobs
                     </strong>{' '}
                     to surface high-fit opportunities.
                   </p>

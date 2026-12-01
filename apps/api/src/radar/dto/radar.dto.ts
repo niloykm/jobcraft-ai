@@ -85,6 +85,10 @@ export class UpdateRadarPreferencesDto implements Partial<RadarPreferences> {
   minSalaryUsd?: number | null;
 
   @IsOptional()
+  @IsNumber()
+  postedWithinDays?: number | null;
+
+  @IsOptional()
   @IsBoolean()
   remoteBangladeshOnly?: boolean;
 
@@ -115,7 +119,17 @@ export class UpdateRadarPreferencesDto implements Partial<RadarPreferences> {
   @IsOptional()
   @IsArray()
   @IsIn(
-    ['remotive', 'arbeitnow', 'himalayas', 'greenhouse', 'lever', 'ashby', 'queued'],
+    [
+      'google_jobs',
+      'linkedin_jobs',
+      'remotive',
+      'arbeitnow',
+      'himalayas',
+      'greenhouse',
+      'lever',
+      'ashby',
+      'queued',
+    ],
     { each: true }
   )
   enabledSources?: RadarFeedId[];
@@ -178,6 +192,24 @@ export class RadarScanDto implements RadarScanRequest {
   @IsOptional()
   @IsBoolean()
   includeSavedIntakeJobs?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @IsIn(
+    [
+      'google_jobs',
+      'linkedin_jobs',
+      'remotive',
+      'arbeitnow',
+      'himalayas',
+      'greenhouse',
+      'lever',
+      'ashby',
+      'queued',
+    ],
+    { each: true }
+  )
+  sourcesOverride?: RadarFeedId[];
 }
 
 export class UpdateRadarJobDto implements UpdateRadarJobRequest {
@@ -194,6 +226,10 @@ export class UpdateRadarJobDto implements UpdateRadarJobRequest {
     'filtered_out',
   ])
   actionStatus?: RadarActionStatus;
+
+  @IsOptional()
+  @IsBoolean()
+  saved?: boolean;
 
   @IsOptional()
   @IsIn(['none', 'scheduled', 'follow_up_due', 'interviewing', 'closed'])

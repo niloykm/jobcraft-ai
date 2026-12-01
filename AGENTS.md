@@ -6,7 +6,7 @@ This monorepo houses **JobCraft ATS** (`jobcraft-ai`), a white-label Next.js + N
 
 ## 1. Repository Layout
 
-- `packages/shared` (`@jobcraft/shared`): Domain types, ATS match & grounding proof (`ats.ts`, `packet.ts`), centralized AI model routing (`config.ts`), entitlement & quota billing adapter (`entitlements.ts`), repository interface (`repository.ts`), Job Radar matching/caching (`radar.ts`), OAuth/OTP env validation (`auth-env.ts`), and Gmail MIME/PDF helpers (`gmail.ts`).
+- `packages/shared` (`@jobcraft/shared`): Domain types, ATS match & grounding proof (`ats.ts`, `packet.ts`), centralized AI model routing (`config.ts`), entitlement & quota billing adapter (`entitlements.ts`), repository interface (`repository.ts`), Job Radar matching/caching (`radar.ts`), modular Google/LinkedIn/ATS job search provider adapters & deduplication (`radar-providers.ts`), OAuth/OTP env validation (`auth-env.ts`), and Gmail MIME/PDF helpers (`gmail.ts`).
 - `apps/web` (`@jobcraft/web`): Next.js App Router frontend + deployable API route handlers (`src/app/api/**`), server runtime (`src/lib/server/**`), white-label brand config (`src/lib/brand.ts`), client PDF builder (`src/lib/pdf.ts`), and studio views (`/`, `/candidate`, `/packets`, `/radar`).
 - `apps/api` (`@jobcraft/api`): Standalone NestJS backend service mirroring all API controllers, DTO validation, storage adapter (`StorageService`), and auth/session handling for split web+API hosting.
 - `prisma/schema.example.prisma`: Multi-tenant PostgreSQL + Prisma database blueprint for swapping the default JSON/file workspace store to managed SQL.

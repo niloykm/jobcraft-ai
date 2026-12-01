@@ -1,4 +1,5 @@
 import {
+  deduplicateRadarJobRecords,
   DEFAULT_RADAR_PREFERENCES,
   markdownToPlainText,
   normalizePacketStatus,
@@ -903,10 +904,20 @@ function mergeRadarJobsLists(
       (localJob.bucket === 'applied' && existing.bucket !== 'applied') ||
       parseTimestamp(localJob.scannedAt) > parseTimestamp(existing.scannedAt)
     ) {
-      map.set(localJob.fingerprint, localJob);
+      map.set(localJob.fingerprint, {
+        ...localJob,
+        saved: localJob.saved ?? existing?.saved,
+        savedAt: localJob.savedAt ?? existing?.savedAt,
+      });
+    } else if (existing && localJob.saved !== undefined && existing.saved === undefined) {
+      map.set(localJob.fingerprint, {
+        ...existing,
+        saved: localJob.saved,
+        savedAt: localJob.savedAt,
+      });
     }
   }
-  return Array.from(map.values());
+  return deduplicateRadarJobRecords(Array.from(map.values()));
 }
 
 function mergeRadarNotifications(
@@ -973,6 +984,7 @@ export async function fetchRadarState(): Promise<RadarStateResponse> {
       queue: mergedQueue,
       notifications: mergedNotifs,
       lastScan: mergedScan,
+      providers: data.providers ?? [],
     };
   } catch {
     return {
@@ -981,6 +993,7 @@ export async function fetchRadarState(): Promise<RadarStateResponse> {
       queue: localQueue,
       notifications: localNotifs,
       lastScan: localScan,
+      providers: [],
     };
   }
 }
@@ -1065,6 +1078,7 @@ export async function triggerRadarScan(
     queue: options?.queue ?? cachedQueue,
     existingJobs: options?.existingJobs ?? cachedJobs,
     includeSavedIntakeJobs: options?.includeSavedIntakeJobs ?? true,
+    sourcesOverride: options?.sourcesOverride,
   };
 
   const result = await requestJson<RadarScanResponse>('/api/radar/scan', {
@@ -1136,6 +1150,13 @@ export async function updateRadarJob(
           : nextBucket === 'filtered'
             ? 'filtered_out'
             : localMatch.actionStatus),
+      saved: payload.saved !== undefined ? payload.saved : localMatch.saved,
+      savedAt:
+        payload.saved !== undefined
+          ? payload.saved
+            ? localMatch.savedAt ?? now
+            : undefined
+          : localMatch.savedAt,
       appliedAt:
         nextBucket === 'applied'
           ? payload.appliedAt ?? localMatch.appliedAt ?? now

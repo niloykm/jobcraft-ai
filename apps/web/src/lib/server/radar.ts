@@ -4,22 +4,22 @@ import {
   buildHighMatchDigestEmail,
   buildRadarCandidateFromParsedJob,
   buildResumeFilename,
+  deduplicateRadarCandidates,
+  deduplicateRadarJobRecords,
   evaluateJobEligibilityDeterministic,
-  parseArbeitnowJobs,
-  parseAshbyJobs,
-  parseGreenhouseJobs,
-  parseHimalayasJobs,
-  parseLeverJobs,
-  parseRemotiveJobs,
+  listJobSearchProviderStatus,
   resolveBrandConfig,
   resolveModelRoutingConfig,
+  runJobSearchProviders,
   sanitizeResumeMarkdown,
   type ApplicationPacket,
   type CandidateProfile,
+  type JobSearchProviderInfo,
   type ParsedJobPost,
   type RadarActionStatus,
   type RadarCandidateJob,
   type RadarDigestResponse,
+  type RadarFeedId,
   type RadarJobRecord,
   type RadarNotification,
   type RadarPreferences,
@@ -124,30 +124,14 @@ function candidateToParsedJob(
   };
 }
 
-async function fetchJsonWithTimeout(
-  url: string,
-  userAgent: string,
-  timeoutMs = 6000
-): Promise<unknown> {
-  const res = await fetch(url, {
-    headers: {
-      Accept: 'application/json',
-      'User-Agent': userAgent,
-    },
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}`);
-  }
-  return res.json();
-}
-
 export async function fetchPublicFeedCandidates(
-  preferences: RadarPreferences
+  preferences: RadarPreferences,
+  enabledSourcesOverride?: RadarFeedId[]
 ): Promise<{
   candidates: RadarCandidateJob[];
   sourceStats: RadarScanSourceStat[];
   warnings: string[];
+  providers: JobSearchProviderInfo[];
 }> {
   const brand = resolveBrandConfig(process.env);
   const userAgent =
@@ -156,155 +140,11 @@ export async function fetchPublicFeedCandidates(
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '') || 'jobcraft-ats';
 
-  const enabled = new Set(preferences.enabledSources);
-  const tasks: Array<
-    Promise<{
-      source: string;
-      jobs: RadarCandidateJob[];
-      notice?: string;
-      status: 'ok' | 'error';
-    }>
-  > = [];
-
-  if (enabled.has('remotive')) {
-    tasks.push(
-      fetchJsonWithTimeout(
-        'https://remotive.com/api/remote-jobs?category=software-dev&limit=25',
-        userAgent
-      )
-        .then((data) => ({
-          source: 'Remotive',
-          jobs: parseRemotiveJobs(data, 25),
-          status: 'ok' as const,
-        }))
-        .catch((err) => ({
-          source: 'Remotive',
-          jobs: [],
-          status: 'error' as const,
-          notice: err instanceof Error ? err.message : 'Feed unavailable',
-        }))
-    );
-  }
-
-  if (enabled.has('arbeitnow')) {
-    tasks.push(
-      fetchJsonWithTimeout('https://www.arbeitnow.com/api/job-board-api', userAgent)
-        .then((data) => ({
-          source: 'Arbeitnow',
-          jobs: parseArbeitnowJobs(data, 30),
-          status: 'ok' as const,
-        }))
-        .catch((err) => ({
-          source: 'Arbeitnow',
-          jobs: [],
-          status: 'error' as const,
-          notice: err instanceof Error ? err.message : 'Feed unavailable',
-        }))
-    );
-  }
-
-  if (enabled.has('himalayas')) {
-    tasks.push(
-      fetchJsonWithTimeout('https://himalayas.app/jobs/api?limit=25', userAgent)
-        .then((data) => ({
-          source: 'Himalayas',
-          jobs: parseHimalayasJobs(data, 25),
-          status: 'ok' as const,
-        }))
-        .catch((err) => ({
-          source: 'Himalayas',
-          jobs: [],
-          status: 'error' as const,
-          notice: err instanceof Error ? err.message : 'Feed unavailable',
-        }))
-    );
-  }
-
-  if (enabled.has('greenhouse')) {
-    for (const slug of preferences.greenhouseBoards.slice(0, 4)) {
-      tasks.push(
-        fetchJsonWithTimeout(
-          `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(slug)}/jobs?content=true`,
-          userAgent
-        )
-          .then((data) => ({
-            source: `Greenhouse (${slug})`,
-            jobs: parseGreenhouseJobs(slug, data, 15),
-            status: 'ok' as const,
-          }))
-          .catch((err) => ({
-            source: `Greenhouse (${slug})`,
-            jobs: [],
-            status: 'error' as const,
-            notice: err instanceof Error ? err.message : 'Board unavailable',
-          }))
-      );
-    }
-  }
-
-  if (enabled.has('lever')) {
-    for (const slug of preferences.leverBoards.slice(0, 4)) {
-      tasks.push(
-        fetchJsonWithTimeout(
-          `https://api.lever.co/v0/postings/${encodeURIComponent(slug)}?mode=json`,
-          userAgent
-        )
-          .then((data) => ({
-            source: `Lever (${slug})`,
-            jobs: parseLeverJobs(slug, data, 15),
-            status: 'ok' as const,
-          }))
-          .catch((err) => ({
-            source: `Lever (${slug})`,
-            jobs: [],
-            status: 'error' as const,
-            notice: err instanceof Error ? err.message : 'Board unavailable',
-          }))
-      );
-    }
-  }
-
-  if (enabled.has('ashby')) {
-    for (const slug of preferences.ashbyBoards.slice(0, 4)) {
-      tasks.push(
-        fetchJsonWithTimeout(
-          `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(slug)}`,
-          userAgent
-        )
-          .then((data) => ({
-            source: `Ashby (${slug})`,
-            jobs: parseAshbyJobs(slug, data, 15),
-            status: 'ok' as const,
-          }))
-          .catch((err) => ({
-            source: `Ashby (${slug})`,
-            jobs: [],
-            status: 'error' as const,
-            notice: err instanceof Error ? err.message : 'Board unavailable',
-          }))
-      );
-    }
-  }
-
-  const settled = await Promise.all(tasks);
-  const candidates: RadarCandidateJob[] = [];
-  const sourceStats: RadarScanSourceStat[] = [];
-  const warnings: string[] = [];
-
-  for (const res of settled) {
-    sourceStats.push({
-      source: res.source,
-      fetched: res.jobs.length,
-      status: res.status,
-      notice: res.notice,
-    });
-    if (res.status === 'error' && res.notice) {
-      warnings.push(`${res.source} feed skipped (${res.notice}).`);
-    }
-    candidates.push(...res.jobs);
-  }
-
-  return { candidates, sourceStats, warnings };
+  return runJobSearchProviders(preferences, {
+    env: process.env,
+    userAgent,
+    enabledSourcesOverride,
+  });
 }
 
 export const MAX_NEW_AI_SCORES_PER_SCAN = 5;
@@ -331,6 +171,7 @@ export function computeProfileScoreHash(
     techStacks: preferences.techStacks ?? [],
     seniorityLevels: preferences.seniorityLevels ?? [],
     minSalaryUsd: preferences.minSalaryUsd ?? null,
+    postedWithinDays: preferences.postedWithinDays ?? null,
     remoteBangladeshOnly: Boolean(preferences.remoteBangladeshOnly),
     threshold: preferences.minEligibilityThreshold,
   };
@@ -476,10 +317,11 @@ export function getRadarState(req: Request): RadarStateResponse {
   const { workspaceKey } = resolveRequestSession(req);
   return {
     preferences: getStoredRadarPreferences(workspaceKey),
-    jobs: getStoredRadarJobs(workspaceKey),
+    jobs: deduplicateRadarJobRecords(getStoredRadarJobs(workspaceKey)),
     queue: getStoredRadarQueue(workspaceKey),
     notifications: getStoredRadarNotifications(workspaceKey),
     lastScan: getStoredLastRadarScan(workspaceKey),
+    providers: listJobSearchProviderStatus(process.env),
   };
 }
 
@@ -589,7 +431,10 @@ export async function runRadarScan(
 
   const warnings: string[] = [];
   const queuedCandidates: RadarCandidateJob[] = [];
-  const enabledSources = new Set(preferences.enabledSources);
+  const enabledSources =
+    body.sourcesOverride && body.sourcesOverride.length > 0
+      ? new Set<RadarFeedId>(body.sourcesOverride)
+      : new Set<RadarFeedId>(preferences.enabledSources);
 
   if (enabledSources.has('queued') && activeQueue.length > 0) {
     const queueOutcomes = await Promise.allSettled(
@@ -613,7 +458,7 @@ export async function runRadarScan(
             buildRadarCandidateFromParsedJob(
               parsed,
               queueItem.kind === 'url' ? 'queued_url' : 'queued_jd',
-              queueItem.kind === 'url' ? 'Queued URL' : 'Queued JD'
+              queueItem.kind === 'url' ? 'Queued URL' : 'Pasted JD'
             )
           );
           queueItem.scannedAt = new Date().toISOString();
@@ -653,27 +498,32 @@ export async function runRadarScan(
     }
   }
 
-  const feedResult = await fetchPublicFeedCandidates(preferences);
+  const hasExternalSources = Array.from(enabledSources).some((s) => s !== 'queued');
+  const feedResult = hasExternalSources
+    ? await fetchPublicFeedCandidates(preferences, Array.from(enabledSources))
+    : {
+        candidates: [] as RadarCandidateJob[],
+        sourceStats: [] as RadarScanSourceStat[],
+        warnings: [] as string[],
+        providers: listJobSearchProviderStatus(process.env),
+      };
   warnings.push(...feedResult.warnings);
 
   const sourceStats: RadarScanSourceStat[] = [...feedResult.sourceStats];
   if (enabledSources.has('queued')) {
     sourceStats.push({
-      source: 'Queued JDs & URLs',
+      providerId: 'queued',
+      source: 'Pasted JDs & URLs',
       fetched: queuedCandidates.length,
       status: 'ok',
     });
   }
 
-  // Deduplicate candidates by fingerprint (preferring queued items over public feed duplicates)
-  const candidateMap = new Map<string, RadarCandidateJob>();
-  for (const c of [...queuedCandidates, ...feedResult.candidates]) {
-    if (!candidateMap.has(c.fingerprint)) {
-      candidateMap.set(c.fingerprint, c);
-    }
-  }
-
-  const allCandidates = Array.from(candidateMap.values());
+  // Deduplicate candidates across fingerprint, canonical URL, and normalized (company, title)
+  const allCandidates = deduplicateRadarCandidates([
+    ...queuedCandidates,
+    ...feedResult.candidates,
+  ]);
   const evaluated = allCandidates.map((candidate) => ({
     candidate,
     deterministic: evaluateJobEligibilityDeterministic(profile, candidate, preferences),
@@ -906,6 +756,8 @@ export async function runRadarScan(
       gmailDraftId: prev?.gmailDraftId,
       gmailDraftUrl: prev?.gmailDraftUrl,
       gmailDraftedAt: prev?.gmailDraftedAt,
+      saved: prev?.saved,
+      savedAt: prev?.savedAt,
       appliedAt: prev?.appliedAt,
       followUpStatus: prev?.followUpStatus,
       followUpDate: prev?.followUpDate,
@@ -1061,7 +913,9 @@ export async function runRadarScan(
   }
 
   // Sort jobs cleanly: Applied by appliedAt desc, Eligible by score desc, Filtered by score desc
-  const allJobsSorted = Array.from(nextJobsMap.values()).sort((a, b) => {
+  const allJobsSorted = deduplicateRadarJobRecords(
+    Array.from(nextJobsMap.values())
+  ).sort((a, b) => {
     const rankBucket = (j: RadarJobRecord) =>
       j.bucket === 'eligible' ? 0 : j.bucket === 'applied' ? 1 : 2;
     const ra = rankBucket(a);
@@ -1149,6 +1003,7 @@ export async function runRadarScan(
       queue: persistedQueue,
       notifications: persistedNotifications,
       packets: allPackets,
+      providers: feedResult.providers,
     },
     packets: allPackets,
     cookies,
@@ -1338,6 +1193,13 @@ export function updateRadarJobRecord(
       ...existing,
       bucket: nextBucket,
       actionStatus: nextActionStatus,
+      saved: dto.saved !== undefined ? dto.saved : existing.saved,
+      savedAt:
+        dto.saved !== undefined
+          ? dto.saved
+            ? existing.savedAt ?? now
+            : undefined
+          : existing.savedAt,
       appliedAt,
       followUpStatus:
         dto.followUpStatus ??

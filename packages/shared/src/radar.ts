@@ -19,6 +19,8 @@ import type {
 } from './types';
 
 export type RadarFeedId =
+  | 'google_jobs'
+  | 'linkedin_jobs'
   | 'remotive'
   | 'arbeitnow'
   | 'himalayas'
@@ -28,6 +30,8 @@ export type RadarFeedId =
   | 'queued';
 
 export type RadarSourceType =
+  | 'google_jobs'
+  | 'linkedin_jobs'
   | 'remotive'
   | 'arbeitnow'
   | 'himalayas'
@@ -37,6 +41,24 @@ export type RadarSourceType =
   | 'queued_jd'
   | 'queued_url'
   | 'intake';
+
+export type RadarProviderStatus =
+  | 'ok'
+  | 'unconfigured'
+  | 'rate_limited'
+  | 'skipped'
+  | 'error';
+
+export interface JobSearchProviderInfo {
+  id: RadarFeedId;
+  label: string;
+  category: 'search_api' | 'public_board' | 'ats_board' | 'manual';
+  configured: boolean;
+  requiresApiKey: boolean;
+  envVars: string[];
+  providerMode?: string;
+  description: string;
+}
 
 export type RadarWorkModeOption = 'remote' | 'hybrid' | 'onsite';
 export type RadarEmploymentTypeOption = Exclude<EmploymentType, 'unspecified'>;
@@ -53,6 +75,7 @@ export interface RadarMultiSelectFilters {
   excludedKeywords: string[];
   excludedCompanies: string[];
   minSalaryUsd?: number | null;
+  postedWithinDays?: number | null;
   remoteBangladeshOnly?: boolean;
 }
 
@@ -92,6 +115,7 @@ export interface RadarPreferences {
   excludedKeywords: string[];
   excludedCompanies: string[];
   minSalaryUsd?: number | null;
+  postedWithinDays?: number | null;
   remoteBangladeshOnly?: boolean;
   savedPresets: RadarFilterPreset[];
   maxAutoDraftsPerScan: number;
@@ -201,6 +225,8 @@ export interface RadarJobRecord {
   gmailDraftId?: string;
   gmailDraftUrl?: string;
   gmailDraftedAt?: string;
+  saved?: boolean;
+  savedAt?: string;
   appliedAt?: string;
   followUpStatus?: RadarFollowUpStatus;
   followUpDate?: string;
@@ -222,9 +248,10 @@ export interface RadarNotification {
 }
 
 export interface RadarScanSourceStat {
+  providerId?: RadarFeedId;
   source: string;
   fetched: number;
-  status: 'ok' | 'skipped' | 'error';
+  status: RadarProviderStatus;
   notice?: string;
 }
 
@@ -254,6 +281,7 @@ export interface RadarStateResponse {
   queue: RadarQueueItem[];
   notifications: RadarNotification[];
   lastScan: RadarScanSummary | null;
+  providers?: JobSearchProviderInfo[];
 }
 
 export interface RadarScanRequest {
@@ -262,6 +290,7 @@ export interface RadarScanRequest {
   queue?: RadarQueueItem[];
   existingJobs?: RadarJobRecord[];
   includeSavedIntakeJobs?: boolean;
+  sourcesOverride?: RadarFeedId[];
 }
 
 export interface RadarScanResponse {
@@ -271,11 +300,13 @@ export interface RadarScanResponse {
   queue: RadarQueueItem[];
   notifications: RadarNotification[];
   packets?: ApplicationPacket[];
+  providers?: JobSearchProviderInfo[];
 }
 
 export interface UpdateRadarJobRequest {
   bucket?: RadarDecisionBucket;
   actionStatus?: RadarActionStatus;
+  saved?: boolean;
   followUpStatus?: RadarFollowUpStatus;
   followUpDate?: string;
   followUpNotes?: string;
@@ -294,6 +325,8 @@ export interface RadarDigestResponse {
 }
 
 export const RADAR_FEED_ORDER: RadarFeedId[] = [
+  'google_jobs',
+  'linkedin_jobs',
   'remotive',
   'arbeitnow',
   'himalayas',
@@ -304,13 +337,15 @@ export const RADAR_FEED_ORDER: RadarFeedId[] = [
 ];
 
 export const RADAR_FEED_LABELS: Record<RadarFeedId, string> = {
+  google_jobs: 'Google Jobs API',
+  linkedin_jobs: 'LinkedIn Jobs API',
   remotive: 'Remotive',
   arbeitnow: 'Arbeitnow',
   himalayas: 'Himalayas',
   greenhouse: 'Greenhouse Boards',
   lever: 'Lever Boards',
   ashby: 'Ashby Boards',
-  queued: 'Queued JDs & URLs',
+  queued: 'Pasted JDs & URLs',
 };
 
 export const RADAR_FOLLOW_UP_LABELS: Record<RadarFollowUpStatus, string> = {
@@ -389,8 +424,8 @@ export const RADAR_STACK_PRESET_TAGS = [
   'TypeScript',
   'Node.js',
   'PostgreSQL',
-  'MongoDB',
   'Docker',
+  'MongoDB',
   'Tailwind CSS',
   'Prisma',
   'REST API',
@@ -409,6 +444,7 @@ export const EMPTY_RADAR_CLIENT_FILTERS: RadarMultiSelectFilters = {
   excludedKeywords: [],
   excludedCompanies: [],
   minSalaryUsd: null,
+  postedWithinDays: null,
   remoteBangladeshOnly: false,
 };
 
@@ -472,6 +508,7 @@ export const DEFAULT_RADAR_PREFERENCES: RadarPreferences = {
   excludedKeywords: [],
   excludedCompanies: [],
   minSalaryUsd: null,
+  postedWithinDays: null,
   remoteBangladeshOnly: false,
   savedPresets: [],
   maxAutoDraftsPerScan: 5,
@@ -480,6 +517,8 @@ export const DEFAULT_RADAR_PREFERENCES: RadarPreferences = {
   scheduledScanEnabled: false,
   scheduledScanIntervalMinutes: 60,
   enabledSources: [
+    'google_jobs',
+    'linkedin_jobs',
     'remotive',
     'arbeitnow',
     'himalayas',
@@ -565,6 +604,13 @@ function sanitizeMinSalary(raw: unknown): number | null {
   return Math.max(1000, Math.min(1_000_000, Math.round(num)));
 }
 
+function sanitizePostedWithinDays(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return Math.max(1, Math.min(90, Math.round(num)));
+}
+
 function sanitizePresets(values: unknown): RadarFilterPreset[] {
   if (!Array.isArray(values)) return [];
   const out: RadarFilterPreset[] = [];
@@ -597,6 +643,7 @@ function sanitizePresets(values: unknown): RadarFilterPreset[] {
       excludedKeywords: dedupeStringList(item.excludedKeywords, 25),
       excludedCompanies: dedupeStringList(item.excludedCompanies, 20),
       minSalaryUsd: sanitizeMinSalary(item.minSalaryUsd),
+      postedWithinDays: sanitizePostedWithinDays(item.postedWithinDays),
       remoteBangladeshOnly: Boolean(item.remoteBangladeshOnly),
       targetKeywords:
         item.targetKeywords !== undefined
@@ -709,6 +756,10 @@ export function normalizeRadarPreferences(
       input?.minSalaryUsd !== undefined
         ? sanitizeMinSalary(input.minSalaryUsd)
         : base.minSalaryUsd,
+    postedWithinDays:
+      input?.postedWithinDays !== undefined
+        ? sanitizePostedWithinDays(input.postedWithinDays)
+        : base.postedWithinDays,
     remoteBangladeshOnly:
       typeof input?.remoteBangladeshOnly === 'boolean'
         ? input.remoteBangladeshOnly
@@ -1016,7 +1067,7 @@ export function matchesLocationTag(
   return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'i').test(hay);
 }
 
-function toIsoDate(raw: unknown): string | undefined {
+export function toIsoDate(raw: unknown): string | undefined {
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     const ms = raw < 1e12 ? raw * 1000 : raw;
     const d = new Date(ms);
@@ -1051,7 +1102,7 @@ export function buildRadarFingerprint(
   return `${source}:${slug || 'role'}`;
 }
 
-function extractSkillsAndResponsibilities(
+export function extractSkillsAndResponsibilities(
   text: string,
   extraTags: string[] = []
 ): {
@@ -1375,7 +1426,7 @@ export function parseHimalayasJobs(
   return out;
 }
 
-function formatBoardName(slug: string): string {
+export function formatBoardName(slug: string): string {
   return slug
     .split(/[-_]+/)
     .filter(Boolean)
@@ -1750,6 +1801,7 @@ export function evaluateRadarFilters(
     | 'roleFamilies'
     | 'salary'
     | 'minSalaryUsd'
+    | 'publishedAt'
   >,
   filters: RadarMultiSelectFilters,
   options?: { mode?: 'live' | 'scan' }
@@ -1936,6 +1988,21 @@ export function evaluateRadarFilters(
     }
   }
 
+  // 10. Posted Within Days recency filter (undated postings pass so pasted/curated roles aren't hidden)
+  if (filters.postedWithinDays && filters.postedWithinDays > 0 && job.publishedAt) {
+    const publishedMs = Date.parse(job.publishedAt);
+    if (Number.isFinite(publishedMs)) {
+      const ageDays = Math.max(0, (Date.now() - publishedMs) / 86_400_000);
+      if (ageDays <= filters.postedWithinDays) {
+        matchedFilters.push(`Posted within ${filters.postedWithinDays}d`);
+      } else {
+        missedFilters.push(
+          `Posted ${Math.ceil(ageDays)}d ago (outside ${filters.postedWithinDays}d window)`
+        );
+      }
+    }
+  }
+
   const passed =
     excludedKeywordHits.length === 0 &&
     excludedCompanyHits.length === 0 &&
@@ -1970,6 +2037,7 @@ export function evaluateJobEligibilityDeterministic(
     | 'requiredYearsExperience'
     | 'salary'
     | 'minSalaryUsd'
+    | 'publishedAt'
   >,
   preferences: RadarPreferences
 ): {
