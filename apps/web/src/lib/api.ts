@@ -351,9 +351,19 @@ async function fetchWithTimeout(
   url: string,
   init?: RequestInit & { timeoutMs?: number }
 ): Promise<Response> {
-  const { timeoutMs = 15000, ...rest } = init ?? {};
+  const { timeoutMs = 15000, signal: externalSignal, ...rest } = init ?? {};
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onExternalAbort = () => controller.abort();
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
   try {
     return await fetch(url, {
       ...rest,
@@ -363,11 +373,15 @@ async function fetchWithTimeout(
     });
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {
+      if (externalSignal?.aborted) {
+        throw error;
+      }
       throw new Error('The request timed out. Please try again.');
     }
     throw error;
   } finally {
     clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
   }
 }
 
@@ -449,12 +463,21 @@ export async function verifyEmailOtp(
   return res;
 }
 
-export async function fetchProfile(): Promise<CandidateProfile | null> {
+export async function fetchProfile(options?: {
+  signal?: AbortSignal;
+}): Promise<CandidateProfile | null> {
   const clearedAt = readLocal<string | null>('profile_cleared_at', null);
+  if (options?.signal?.aborted) {
+    return readLocal<CandidateProfile | null>('profile', null);
+  }
   try {
     const data = await requestJson<{ profile: CandidateProfile | null }>(
-      '/api/profile'
+      '/api/profile',
+      { signal: options?.signal }
     );
+    if (options?.signal?.aborted) {
+      return readLocal<CandidateProfile | null>('profile', null);
+    }
     if (data.profile) {
       const serverUpdated = parseTimestamp(data.profile.updatedAt);
       const clearedMs = parseTimestamp(clearedAt ?? undefined);
@@ -629,15 +652,24 @@ export async function generateApplication(
   return packet;
 }
 
-export async function fetchApplications(): Promise<ApplicationPacket[]> {
+export async function fetchApplications(options?: {
+  signal?: AbortSignal;
+}): Promise<ApplicationPacket[]> {
   const deletedIds = readDeletedIds('deleted_applications');
   const local = readLocal<ApplicationPacket[]>('applications', []).filter(
     (item) => !deletedIds.has(item.id)
   );
+  if (options?.signal?.aborted) {
+    return local;
+  }
   try {
     const data = await requestJson<{ applications: ApplicationPacket[] }>(
-      '/api/applications'
+      '/api/applications',
+      { signal: options?.signal }
     );
+    if (options?.signal?.aborted) {
+      return local;
+    }
     const mergedMap = new Map<string, ApplicationPacket>();
     for (const a of data.applications) {
       if (!deletedIds.has(a.id)) mergedMap.set(a.id, a);
@@ -776,9 +808,12 @@ export async function answerPortalQuestion(
   return result;
 }
 
-export async function fetchGmailStatus(): Promise<GmailConnectionStatus> {
+export async function fetchGmailStatus(options?: {
+  signal?: AbortSignal;
+}): Promise<GmailConnectionStatus> {
   return requestJson<GmailConnectionStatus>('/api/gmail/status', {
     timeoutMs: 8000,
+    signal: options?.signal,
   });
 }
 
@@ -864,6 +899,12 @@ export function downloadTextFile(filename: string, content: string): void {
   URL.revokeObjectURL(url);
 }
 
+export function readCachedApplications(): ApplicationPacket[] {
+  const deletedIds = readDeletedIds('deleted_applications');
+  const list = readLocal<ApplicationPacket[]>('applications', []);
+  return Array.isArray(list) ? list.filter((item) => !deletedIds.has(item.id)) : [];
+}
+
 export function readCachedRadarPreferences(): RadarPreferences {
   const stored = readLocal<Partial<RadarPreferences> | null>('radar_preferences', null);
   return stored ? normalizeRadarPreferences(stored) : { ...DEFAULT_RADAR_PREFERENCES };
@@ -941,17 +982,41 @@ function mergeRadarNotifications(
     .slice(0, 60);
 }
 
-export async function fetchRadarState(): Promise<RadarStateResponse> {
+export async function fetchRadarState(options?: {
+  signal?: AbortSignal;
+}): Promise<RadarStateResponse> {
   const localPrefs = readCachedRadarPreferences();
   const localJobs = readCachedRadarJobs();
   const localQueue = readCachedRadarQueue();
   const localNotifs = readCachedRadarNotifications();
   const localScan = readCachedLastRadarScan();
 
+  if (options?.signal?.aborted) {
+    return {
+      preferences: localPrefs,
+      jobs: localJobs,
+      queue: localQueue,
+      notifications: localNotifs,
+      lastScan: localScan,
+      providers: [],
+    };
+  }
+
   try {
     const data = await requestJson<RadarStateResponse>('/api/radar/state', {
       timeoutMs: 8000,
+      signal: options?.signal,
     });
+    if (options?.signal?.aborted) {
+      return {
+        preferences: localPrefs,
+        jobs: localJobs,
+        queue: localQueue,
+        notifications: localNotifs,
+        lastScan: localScan,
+        providers: [],
+      };
+    }
     const mergedPrefs =
       parseTimestamp(localPrefs.updatedAt) > parseTimestamp(data.preferences.updatedAt)
         ? localPrefs
@@ -976,7 +1041,6 @@ export async function fetchRadarState(): Promise<RadarStateResponse> {
     writeLocal('radar_notifications', mergedNotifs);
     if (mergedScan) writeLocal('radar_last_scan', mergedScan);
     emitWorkspaceUpdate();
-    emitRadarUpdate();
 
     return {
       preferences: mergedPrefs,
@@ -1065,7 +1129,7 @@ export async function removeRadarQueueItem(id: string): Promise<RadarQueueItem[]
 }
 
 export async function triggerRadarScan(
-  options?: Partial<RadarScanRequest>
+  options?: Partial<RadarScanRequest> & { signal?: AbortSignal }
 ): Promise<RadarScanResponse> {
   const cachedProfile = readLocal<CandidateProfile | null>('profile', null);
   const cachedPrefs = readCachedRadarPreferences();
@@ -1085,6 +1149,7 @@ export async function triggerRadarScan(
     method: 'POST',
     body: JSON.stringify(body),
     timeoutMs: 45000,
+    signal: options?.signal,
   });
 
   writeLocal('radar_preferences', result.preferences);

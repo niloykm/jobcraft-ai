@@ -36,7 +36,6 @@ import {
   useState,
 } from 'react';
 import { EntitlementNotice } from '@/components/EntitlementNotice';
-import { Reveal } from '@/components/motion/Reveal';
 import { SegmentedTabs } from '@/components/motion/SegmentedTabs';
 import {
   MasterResumeDrawer,
@@ -57,6 +56,11 @@ import {
   generateRadarJobKit,
   ingestProfile,
   RADAR_UPDATED_EVENT,
+  readCachedApplications,
+  readCachedLastRadarScan,
+  readCachedRadarJobs,
+  readCachedRadarPreferences,
+  readCachedRadarQueue,
   removeRadarQueueItem,
   saveRadarPreferences,
   triggerRadarScan,
@@ -100,7 +104,7 @@ function formatSourceStatText(stat: {
   status: string;
 }): string {
   if (stat.status === 'ok') return `${stat.source}: ${stat.fetched}`;
-  if (stat.status === 'unconfigured') return `${stat.source}: Key needed`;
+  if (stat.status === 'unconfigured') return `${stat.source}: Setup needed`;
   if (stat.status === 'rate_limited') return `${stat.source}: Rate-limited`;
   return `${stat.source}: Unavailable`;
 }
@@ -146,6 +150,9 @@ export default function JobRadarPage() {
 
   const scanningRef = useRef(false);
   const hydratedFiltersRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.location.search) {
@@ -167,13 +174,19 @@ export default function JobRadarPage() {
   }, []);
 
   const loadWorkspace = useCallback(() => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const { signal } = controller;
+
     Promise.allSettled([
-      fetchProfile(),
-      fetchRadarState(),
-      fetchApplications(),
-      fetchGmailStatus(),
+      fetchProfile({ signal }),
+      fetchRadarState({ signal }),
+      fetchApplications({ signal }),
+      fetchGmailStatus({ signal }),
     ])
       .then(([profileRes, radarRes, appsRes, gmailRes]) => {
+        if (!isMountedRef.current || signal.aborted) return;
         if (profileRes.status === 'fulfilled') {
           setProfile(profileRes.value);
         }
@@ -194,33 +207,32 @@ export default function JobRadarPage() {
         if (gmailRes.status === 'fulfilled') setGmailStatus(gmailRes.value);
       })
       .finally(() => {
-        setLoading(false);
+        if (isMountedRef.current && !signal.aborted) {
+          setLoading(false);
+        }
       });
   }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     loadWorkspace();
+
     const syncRadar = () => {
-      fetchRadarState()
-        .then((state) => {
-          setJobs(state.jobs);
-          setQueue(state.queue);
-          setLastScan(state.lastScan);
-          if (state.providers) setProviders(state.providers);
-        })
-        .catch(() => {
-          // ignore offline cache sync
-        });
-      fetchApplications()
-        .then(setPackets)
-        .catch(() => {
-          // ignore offline cache sync
-        });
+      if (!isMountedRef.current) return;
+      setJobs(readCachedRadarJobs());
+      setQueue(readCachedRadarQueue());
+      setLastScan(readCachedLastRadarScan());
+      setPreferences(readCachedRadarPreferences());
+      setPackets(readCachedApplications());
     };
 
     window.addEventListener(AUTH_UPDATED_EVENT, loadWorkspace);
     window.addEventListener(RADAR_UPDATED_EVENT, syncRadar);
     return () => {
+      isMountedRef.current = false;
+      loadAbortRef.current?.abort();
+      scanAbortRef.current?.abort();
+      scanningRef.current = false;
       window.removeEventListener(AUTH_UPDATED_EVENT, loadWorkspace);
       window.removeEventListener(RADAR_UPDATED_EVENT, syncRadar);
     };
@@ -243,11 +255,14 @@ export default function JobRadarPage() {
       if (!profile) {
         setResumeDrawerOpen(true);
         setError(
-          'Add your Default Master Resume (or load the sample profile) before scanning jobs.'
+          'Add your master resume or load the sample profile before scanning jobs.'
         );
         return;
       }
 
+      const controller = new AbortController();
+      scanAbortRef.current?.abort();
+      scanAbortRef.current = controller;
       scanningRef.current = true;
       setScanning(true);
       setError(null);
@@ -277,6 +292,7 @@ export default function JobRadarPage() {
         const savedPrefs = overrides?.sourcesOverride
           ? preferences
           : await saveRadarPreferences(mergedPrefs);
+        if (!isMountedRef.current || controller.signal.aborted) return;
         setPreferences(savedPrefs);
 
         const res = await triggerRadarScan({
@@ -285,7 +301,9 @@ export default function JobRadarPage() {
           queue: overrides?.queue ?? queue,
           existingJobs: jobs,
           sourcesOverride: overrides?.sourcesOverride,
+          signal: controller.signal,
         });
+        if (!isMountedRef.current || controller.signal.aborted) return;
 
         setJobs(res.jobs);
         setQueue(res.queue);
@@ -295,7 +313,10 @@ export default function JobRadarPage() {
         if (Array.isArray(res.packets)) {
           setPackets(res.packets);
         } else {
-          const refreshedApps = await fetchApplications();
+          const refreshedApps = await fetchApplications({
+            signal: controller.signal,
+          });
+          if (!isMountedRef.current || controller.signal.aborted) return;
           setPackets(refreshedApps);
         }
 
@@ -307,6 +328,13 @@ export default function JobRadarPage() {
           }.`
         );
       } catch (err) {
+        if (
+          !isMountedRef.current ||
+          controller.signal.aborted ||
+          (err instanceof Error && err.name === 'AbortError')
+        ) {
+          return;
+        }
         if (isEntitlementError(err)) {
           setEntitlementError(err);
         } else {
@@ -318,27 +346,16 @@ export default function JobRadarPage() {
         }
       } finally {
         scanningRef.current = false;
-        setScanning(false);
+        if (scanAbortRef.current === controller) {
+          scanAbortRef.current = null;
+        }
+        if (isMountedRef.current) {
+          setScanning(false);
+        }
       }
     },
     [profile, preferences, filters, minThreshold, queue, jobs]
   );
-
-  // Optional scheduled scan while page stays open
-  useEffect(() => {
-    if (!preferences.scheduledScanEnabled || !profile) return;
-    const intervalMs =
-      Math.max(15, preferences.scheduledScanIntervalMinutes) * 60_000;
-    const timer = setInterval(() => {
-      void handleScanJobs();
-    }, intervalMs);
-    return () => clearInterval(timer);
-  }, [
-    preferences.scheduledScanEnabled,
-    preferences.scheduledScanIntervalMinutes,
-    profile,
-    handleScanJobs,
-  ]);
 
   async function handleSaveMasterProfile(payload: {
     resumeText?: string;
@@ -415,14 +432,14 @@ export default function JobRadarPage() {
 
   async function handleUpdateJob(id: string, payload: UpdateRadarJobRequest) {
     const updated = await updateRadarJob(id, payload);
+    if (!isMountedRef.current) return;
     setJobs((prev) =>
       prev.some((j) => j.id === updated.id)
         ? prev.map((j) => (j.id === updated.id ? updated : j))
         : [updated, ...prev]
     );
     if (updated.packetId) {
-      const refreshedApps = await fetchApplications();
-      setPackets(refreshedApps);
+      setPackets(readCachedApplications());
     }
   }
 
@@ -555,7 +572,11 @@ export default function JobRadarPage() {
                 : 'border-[var(--warning)]/35 bg-[var(--warning-bg)] text-[var(--warning)]'
             }`}
           >
-            <UserCheck className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+            <UserCheck
+              className={`h-3.5 w-3.5 ${
+                profile ? 'text-[var(--accent-primary)]' : 'text-[var(--warning)]'
+              }`}
+            />
             <span className="tabular-nums">
               {profile
                 ? `${profile.fullName.split(' ')[0]} · ${profile.skills.length} skills`
@@ -712,7 +733,7 @@ export default function JobRadarPage() {
             ) : (
               <>
                 <span className="font-semibold text-[var(--text-primary)]">
-                  Search APIs:
+                  Search sources:
                 </span>
                 {unconfiguredSearchProviders.map((prov) => (
                   <span
@@ -720,7 +741,7 @@ export default function JobRadarPage() {
                     title={prov.description}
                     className="rounded-md border border-[var(--warning)]/30 bg-[var(--warning-bg)] px-2 py-0.5 font-mono text-[11px] text-[var(--warning)]"
                   >
-                    {prov.label}: Key needed
+                    {prov.label}: Setup needed
                   </span>
                 ))}
               </>
@@ -789,7 +810,7 @@ export default function JobRadarPage() {
             exit={{ opacity: 0 }}
             transition={{ duration: 0.18 }}
           >
-            <RadarSkeletonCards count={3} />
+            <RadarSkeletonCards count={3} scanning={scanning} />
           </motion.div>
         ) : visibleJobs.length === 0 ? (
           <motion.div
@@ -870,34 +891,33 @@ export default function JobRadarPage() {
             transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
             className="space-y-3"
           >
-            {visibleJobs.map((job, idx) => (
-              <Reveal key={job.id} delay={Math.min(idx * 0.03, 0.16)}>
-                <RadarJobCard
-                  job={job}
-                  linkedPacket={
-                    job.packetId ? packetById.get(job.packetId) : undefined
+            {visibleJobs.map((job) => (
+              <RadarJobCard
+                key={job.id}
+                job={job}
+                linkedPacket={
+                  job.packetId ? packetById.get(job.packetId) : undefined
+                }
+                profile={profile}
+                gmailStatus={gmailStatus}
+                minThreshold={minThreshold}
+                matchedFilters={filterEvaluations.get(job.id)?.matchedFilters}
+                highlighted={highlightedJobId === job.id}
+                onGenerateKit={handleGenerateKit}
+                onUpdateJob={handleUpdateJob}
+                onNotice={setStatusMessage}
+                onError={(err) => {
+                  if (isEntitlementError(err)) {
+                    setEntitlementError(err);
+                  } else {
+                    setError(
+                      err instanceof Error
+                        ? err.message
+                        : 'Action failed.'
+                    );
                   }
-                  profile={profile}
-                  gmailStatus={gmailStatus}
-                  minThreshold={minThreshold}
-                  matchedFilters={filterEvaluations.get(job.id)?.matchedFilters}
-                  highlighted={highlightedJobId === job.id}
-                  onGenerateKit={handleGenerateKit}
-                  onUpdateJob={handleUpdateJob}
-                  onNotice={setStatusMessage}
-                  onError={(err) => {
-                    if (isEntitlementError(err)) {
-                      setEntitlementError(err);
-                    } else {
-                      setError(
-                        err instanceof Error
-                          ? err.message
-                          : 'Action failed.'
-                      );
-                    }
-                  }}
-                />
-              </Reveal>
+                }}
+              />
             ))}
           </motion.div>
         )}

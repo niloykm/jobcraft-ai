@@ -407,9 +407,9 @@ export function RadarFilterScanBar({
   return (
     <section
       aria-label="Filter and scan jobs"
-      className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-xs"
+      className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-xs sm:p-5"
     >
-      {/* Row 1: Search, Min Fit %, More Toggle & Scan Jobs CTA */}
+      {/* Row 1: Search, Min Fit %, More Filters Toggle & Scan Jobs CTA */}
       <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center">
         <div className="relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -441,13 +441,7 @@ export function RadarFilterScanBar({
               </span>
               <select
                 aria-label="Minimum fit threshold"
-                value={
-                  THRESHOLD_OPTIONS.includes(
-                    minThreshold as (typeof THRESHOLD_OPTIONS)[number]
-                  )
-                    ? String(minThreshold)
-                    : String(minThreshold)
-                }
+                value={String(minThreshold)}
                 onChange={(e) => onMinThresholdChange(Number(e.target.value))}
                 className="tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-xs font-semibold text-[var(--text-primary)]"
               >
@@ -476,9 +470,9 @@ export function RadarFilterScanBar({
             }`}
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span>More</span>
+            <span>More Filters</span>
             {advancedCount > 0 && (
-              <span className="tabular-nums rounded-full bg-[var(--accent-primary)] px-1.5 py-0.2 font-mono text-[10px] font-bold text-white">
+              <span className="tabular-nums rounded-full bg-[var(--accent-primary)] px-1.5 py-0.5 font-mono text-[10px] leading-none font-bold text-white">
                 {advancedCount}
               </span>
             )}
@@ -503,10 +497,10 @@ export function RadarFilterScanBar({
       </div>
 
       {/* Row 2: Primary Multi-Select Filter Chips */}
-      <div className="grid grid-cols-1 gap-3 border-t border-[var(--border-subtle)] pt-3 md:grid-cols-12">
+      <div className="grid grid-cols-1 gap-4 border-t border-[var(--border-subtle)] pt-3.5 md:grid-cols-12">
         {/* Work Mode */}
-        <div className="space-y-1.5 md:col-span-4">
-          <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+        <div className="space-y-1.5 md:col-span-5">
+          <span className="block text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
             Work Mode
           </span>
           <div className="flex flex-wrap gap-1.5">
@@ -524,7 +518,7 @@ export function RadarFilterScanBar({
                       workModes: toggleEnumItem(filters.workModes, mode),
                     });
                   }}
-                  className={`rounded-lg border px-2.5 py-1 text-xs font-medium ${
+                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
                     active
                       ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
@@ -538,8 +532,8 @@ export function RadarFilterScanBar({
         </div>
 
         {/* Employment Type */}
-        <div className="space-y-1.5 md:col-span-8">
-          <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+        <div className="space-y-1.5 md:col-span-7">
+          <span className="block text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
             Employment Type
           </span>
           <div className="flex flex-wrap gap-1.5">
@@ -560,7 +554,7 @@ export function RadarFilterScanBar({
                       ),
                     });
                   }}
-                  className={`rounded-lg border px-2.5 py-1 text-xs font-medium ${
+                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
                     active
                       ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
@@ -575,14 +569,14 @@ export function RadarFilterScanBar({
       </div>
 
       {/* Locations & Stack Row */}
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* Locations */}
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+        <div className="space-y-2">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <span className="text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
               Locations
             </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex min-w-0 items-center gap-1.5">
               <input
                 type="text"
                 value={customLocationInput}
@@ -597,7 +591,7 @@ export function RadarFilterScanBar({
                 }
                 placeholder="Add city or country..."
                 aria-label="Add custom location filter"
-                className="w-36 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] sm:w-44"
+                className="min-w-0 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] sm:w-44 sm:flex-none"
               />
               <button
                 type="button"
@@ -609,7 +603,7 @@ export function RadarFilterScanBar({
                     setCustomLocationInput
                   )
                 }
-                className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
+                className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
               >
                 <Plus className="h-3 w-3" />
                 <span>Add</span>
@@ -633,7 +627,7 @@ export function RadarFilterScanBar({
                       locations: toggleStringItem(filters.locations, loc),
                     });
                   }}
-                  className={`rounded-lg border px-2.5 py-1 text-xs font-medium ${
+                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
                     active
                       ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
@@ -647,12 +641,12 @@ export function RadarFilterScanBar({
         </div>
 
         {/* Stack / Keywords */}
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+        <div className="space-y-2">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <span className="text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
               Stack &amp; Keywords
             </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex min-w-0 items-center gap-1.5">
               <input
                 type="text"
                 value={customStackInput}
@@ -667,7 +661,7 @@ export function RadarFilterScanBar({
                 }
                 placeholder="Add stack or keyword..."
                 aria-label="Add custom stack or keyword filter"
-                className="w-36 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] sm:w-44"
+                className="min-w-0 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] sm:w-44 sm:flex-none"
               />
               <button
                 type="button"
@@ -679,7 +673,7 @@ export function RadarFilterScanBar({
                     setCustomStackInput
                   )
                 }
-                className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
+                className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent-primary)]"
               >
                 <Plus className="h-3 w-3" />
                 <span>Add</span>
@@ -703,7 +697,7 @@ export function RadarFilterScanBar({
                       techStacks: toggleStringItem(filters.techStacks, stack),
                     });
                   }}
-                  className={`rounded-lg border px-2.5 py-1 font-mono text-xs font-medium ${
+                  className={`rounded-lg border px-2.5 py-1.5 font-mono text-xs font-medium ${
                     active
                       ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
@@ -1135,7 +1129,7 @@ export function RadarFilterScanBar({
                 type="button"
                 aria-label={`Remove ${chip.label}`}
                 onClick={chip.onRemove}
-                className="rounded p-0.5 hover:bg-black/10"
+                className="rounded p-0.5 hover:bg-[var(--bg-subtle)]"
               >
                 <X className="h-3 w-3" />
               </button>

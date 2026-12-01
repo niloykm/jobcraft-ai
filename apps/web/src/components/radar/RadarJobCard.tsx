@@ -310,7 +310,7 @@ export function RadarJobCard({
 
   return (
     <article
-      className={`min-w-0 space-y-3 overflow-hidden rounded-xl border p-4 shadow-xs transition-colors ${
+      className={`min-w-0 space-y-4 overflow-hidden rounded-xl border p-4 shadow-xs transition-colors sm:p-5 ${
         highlighted
           ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]/35'
           : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
@@ -318,9 +318,9 @@ export function RadarJobCard({
     >
       {/* Top Row: Role + Metadata + Fit Score */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0 flex-1 space-y-1.5">
+        <div className="min-w-0 flex-1 space-y-2">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="break-words text-base font-bold tracking-tight text-[var(--text-primary)] [overflow-wrap:anywhere]">
+            <h3 className="break-words text-base font-bold tracking-tight text-[var(--text-primary)] sm:text-lg [overflow-wrap:anywhere]">
               {job.title}
             </h3>
             {job.isNewInLastScan && job.bucket === 'eligible' && (
@@ -331,7 +331,7 @@ export function RadarJobCard({
           </div>
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-[var(--text-secondary)]">
-            <span className="inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
               <Building2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
               <span className="break-words">{job.company}</span>
             </span>
@@ -374,7 +374,7 @@ export function RadarJobCard({
         {/* Right: Fit Score & ATS */}
         <div className="flex shrink-0 items-center gap-2 sm:flex-col sm:items-end sm:gap-1">
           <span
-            className={`tabular-nums inline-flex items-center rounded-lg border px-2.5 py-1 font-mono text-xs font-bold ${getScoreBadgeTone(
+            className={`tabular-nums inline-flex items-center rounded-lg border px-3 py-1 font-mono text-xs font-bold sm:text-sm ${getScoreBadgeTone(
               job.score.eligibilityScore,
               minThreshold
             )}`}
@@ -395,8 +395,8 @@ export function RadarJobCard({
       )}
 
       {/* Matched vs Missing Skills Row */}
-      <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
           <span className="tabular-nums mr-1 font-mono text-[11px] font-semibold text-[var(--success)]">
             Matched ({job.score.matchedSkills.length})
           </span>
@@ -423,7 +423,7 @@ export function RadarJobCard({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2">
+        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
           <span className="tabular-nums mr-1 font-mono text-[11px] font-semibold text-[var(--text-secondary)]">
             Missing ({job.score.missingRequiredSkills.length})
           </span>
@@ -445,7 +445,7 @@ export function RadarJobCard({
             </>
           ) : (
             <span className="text-xs text-[var(--success)]">
-              All core skills verified
+              All core skills matched
             </span>
           )}
         </div>

@@ -91,6 +91,8 @@ import {
   RADAR_UPDATED_EVENT,
   readActivePacketId,
   readAndClearActivePacketTab,
+  readCachedRadarJobs,
+  readCachedRadarPreferences,
   requestOpenAuthModal,
   saveActivePacketId,
   saveActivePacketTab,
@@ -414,15 +416,9 @@ export default function ApplicationPacketsPage() {
     };
 
     const syncRadarOnly = () => {
-      fetchRadarState()
-        .then((state) => {
-          if (!active) return;
-          setRadarJobs(state.jobs);
-          setRadarPrefs(state.preferences);
-        })
-        .catch(() => {
-          // ignore offline cache sync
-        });
+      if (!active) return;
+      setRadarJobs(readCachedRadarJobs());
+      setRadarPrefs(readCachedRadarPreferences());
     };
 
     loadAll();
