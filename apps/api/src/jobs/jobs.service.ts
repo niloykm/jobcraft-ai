@@ -1,4 +1,6 @@
 import { randomUUID } from 'crypto';
+import { lookup as dnsLookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { GoogleGenAI } from '@google/genai';
 import {
@@ -10,6 +12,7 @@ import {
   extractBestApplicationEmail,
   extractSalaryInfo,
   extractSkillsFromText,
+  isBlockedHostnameOrIp,
   isSafeExternalUrl,
   normalizeExternalUrl,
   normalizeSkillName,
@@ -51,6 +54,42 @@ function stripJsonCodeFences(raw: string): string {
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
+}
+
+export const MAX_URL_REDIRECT_HOPS = 5;
+const URL_FETCH_TIMEOUT_MS = 5000;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+export type DnsLookupFn = (
+  hostname: string,
+  options: { all: true; verbatim: true }
+) => Promise<Array<{ address: string; family: number }>>;
+
+async function validateExternalUrlWithDns(
+  rawUrl: string,
+  lookupImpl: DnsLookupFn = dnsLookup
+): Promise<{ safe: boolean; reason?: string; parsed?: URL }> {
+  const safeCheck = isSafeExternalUrl(rawUrl);
+  if (!safeCheck.safe || !safeCheck.parsed) {
+    return { safe: false, reason: safeCheck.reason };
+  }
+
+  const host = safeCheck.parsed.hostname.replace(/^\[|\]$/g, '');
+  if (isIP(host) === 0) {
+    const records = await lookupImpl(host, { all: true, verbatim: true });
+    if (!Array.isArray(records) || records.length === 0) {
+      throw new Error('DNS lookup returned no addresses');
+    }
+    if (records.some((rec) => isBlockedHostnameOrIp(rec.address))) {
+      return {
+        safe: false,
+        reason:
+          'This URL resolves to a local, loopback, link-local, or private network address and cannot be fetched from the server. Paste the job description text directly below.',
+      };
+    }
+  }
+
+  return { safe: true, parsed: safeCheck.parsed };
 }
 
 interface UrlFetchOutcome {
@@ -268,35 +307,119 @@ export class JobsService {
     return 'The target website';
   }
 
-  private async fetchUrlMetadata(rawUrl: string): Promise<UrlFetchOutcome> {
+  async fetchUrlMetadata(
+    rawUrl: string,
+    options?: {
+      fetchImpl?: typeof fetch;
+      lookupImpl?: DnsLookupFn;
+    }
+  ): Promise<UrlFetchOutcome> {
     const platform = this.classifyPlatform(rawUrl);
     const label = this.platformLabel(platform);
     const brand = resolveBrandConfig(process.env);
-
-    const safeCheck = isSafeExternalUrl(rawUrl);
-    if (!safeCheck.safe || !safeCheck.parsed) {
-      return {
-        platform,
-        urlStatus: 'invalid_url',
-        urlNotice:
-          safeCheck.reason ||
-          'The entered URL cannot be fetched automatically. Paste the job post text below instead.',
-        extractedText: '',
-      };
-    }
-    const parsedUrl = safeCheck.parsed;
+    const fetchImpl = options?.fetchImpl ?? fetch;
+    const lookupImpl = options?.lookupImpl ?? dnsLookup;
 
     try {
-      const res = await fetch(parsedUrl.toString(), {
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.9',
-        },
-        redirect: 'follow',
-        signal: AbortSignal.timeout(5000),
-      });
+      const initialCheck = await validateExternalUrlWithDns(rawUrl, lookupImpl);
+      if (!initialCheck.safe || !initialCheck.parsed) {
+        return {
+          platform,
+          urlStatus: 'invalid_url',
+          urlNotice:
+            initialCheck.reason ||
+            'The entered URL cannot be fetched automatically. Paste the job post text below instead.',
+          extractedText: '',
+        };
+      }
+
+      let currentUrl = initialCheck.parsed.toString();
+      let finalResponse: Response | undefined;
+      const deadline = Date.now() + URL_FETCH_TIMEOUT_MS;
+
+      for (let hop = 0; hop <= MAX_URL_REDIRECT_HOPS; hop += 1) {
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+          const timeoutErr = new Error('URL fetch timed out');
+          timeoutErr.name = 'TimeoutError';
+          throw timeoutErr;
+        }
+
+        const res = await fetchImpl(currentUrl, {
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9',
+          },
+          redirect: 'manual',
+          signal: AbortSignal.timeout(remainingMs),
+        });
+
+        if (REDIRECT_STATUSES.has(res.status)) {
+          await res.body?.cancel().catch(() => undefined);
+          const location = res.headers.get('location')?.trim();
+          if (!location) {
+            return {
+              platform,
+              urlStatus: 'blocked',
+              urlNotice: `${label} returned an empty redirect target (HTTP ${res.status}). Paste the job description or post text below to proceed.`,
+              extractedText: '',
+            };
+          }
+
+          if (hop >= MAX_URL_REDIRECT_HOPS) {
+            return {
+              platform,
+              urlStatus: 'blocked',
+              urlNotice: `${label} exceeded the maximum redirect limit (${MAX_URL_REDIRECT_HOPS} hops). Paste the job description text below to proceed.`,
+              extractedText: '',
+            };
+          }
+
+          let resolvedTarget: string;
+          try {
+            resolvedTarget = new URL(location, currentUrl).toString();
+          } catch {
+            return {
+              platform,
+              urlStatus: 'invalid_url',
+              urlNotice:
+                'The target URL redirected to an invalid destination. Paste the job post text below instead.',
+              extractedText: '',
+            };
+          }
+
+          const hopCheck = await validateExternalUrlWithDns(resolvedTarget, lookupImpl);
+          if (!hopCheck.safe || !hopCheck.parsed) {
+            return {
+              platform,
+              urlStatus: 'invalid_url',
+              urlNotice:
+                hopCheck.reason ||
+                'The redirect destination cannot be fetched automatically. Paste the job post text below instead.',
+              extractedText: '',
+            };
+          }
+
+          currentUrl = hopCheck.parsed.toString();
+          continue;
+        }
+
+        finalResponse = res;
+        break;
+      }
+
+      if (!finalResponse) {
+        return {
+          platform,
+          urlStatus: 'blocked',
+          urlNotice: `${label} exceeded the maximum redirect limit (${MAX_URL_REDIRECT_HOPS} hops). Paste the job description text below to proceed.`,
+          extractedText: '',
+        };
+      }
+
+      const res = finalResponse;
 
       if ([401, 403, 429, 999].includes(res.status)) {
         return {
@@ -316,7 +439,7 @@ export class JobsService {
         };
       }
 
-      const finalUrl = res.url || parsedUrl.toString();
+      const finalUrl = res.url || currentUrl;
       const html = (await res.text()).slice(0, 120_000);
 
       const lowerHtml = html.toLowerCase();

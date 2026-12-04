@@ -44,6 +44,7 @@ import {
 } from './store';
 
 export const SESSION_COOKIE_NAME = 'jc_session';
+export const GUEST_WORKSPACE_COOKIE_NAME = 'jc_guest_ws';
 export const OAUTH_STATE_COOKIE_NAME = 'jc_oauth_state';
 export const GMAIL_TOKEN_COOKIE_NAME = 'jc_gmail_tok';
 export const OTP_CHALLENGE_COOKIE_NAME = 'jc_otp_challenge';
@@ -56,7 +57,8 @@ const OTP_RATE_WINDOW_MS = 15 * 60 * 1000;
 const OTP_MAX_SENDS_PER_WINDOW = 5;
 const OTP_MAX_VERIFY_ATTEMPTS = 5;
 
-let warnedProdFallbackSecret = false;
+const GUEST_WORKSPACE_ID_RE = /^[a-f0-9]{32}$/;
+let ephemeralDevAuthSecret: string | null = null;
 
 export class GmailApiError extends Error {
   readonly statusCode: number;
@@ -149,32 +151,40 @@ export interface CookieMutation {
   maxAge: number;
 }
 
-function getAuthSecret(): string {
+export function getAuthSecret(): string {
   ensureEnvLoaded();
   const explicit =
     process.env.AUTH_SESSION_SECRET?.trim() ||
     process.env.NEXTAUTH_SECRET?.trim();
   if (explicit) return explicit;
 
-  const clientSecret =
-    process.env.GOOGLE_CLIENT_SECRET?.trim() ||
-    process.env.GMAIL_CLIENT_SECRET?.trim();
-  if (clientSecret) {
-    return createHash('sha256').update(`jc-session:${clientSecret}`).digest('hex');
-  }
-
   if (
-    !warnedProdFallbackSecret &&
-    (process.env.NODE_ENV === 'production' ||
-      process.env.VERCEL_ENV?.trim().toLowerCase() === 'production')
+    process.env.NODE_ENV === 'production' ||
+    process.env.VERCEL_ENV?.trim().toLowerCase() === 'production'
   ) {
-    warnedProdFallbackSecret = true;
-    console.warn(
-      '[Auth:web] AUTH_SESSION_SECRET is not set in production; using local fallback key. Set a 32+ char AUTH_SESSION_SECRET.'
+    throw new GmailApiError(
+      'AUTH_SESSION_SECRET is required in production. Set a 32+ character random secret.',
+      500,
+      'AUTH_SESSION_SECRET_MISSING'
     );
   }
 
-  return 'jobcraft-local-dev-session-key';
+  if (!ephemeralDevAuthSecret) {
+    ephemeralDevAuthSecret = randomBytes(32).toString('hex');
+  }
+  return ephemeralDevAuthSecret;
+}
+
+export function isValidGuestWorkspaceId(raw?: string): boolean {
+  return Boolean(raw && GUEST_WORKSPACE_ID_RE.test(raw.trim()));
+}
+
+export function createGuestWorkspaceCookieMutation(): CookieMutation {
+  return {
+    name: GUEST_WORKSPACE_COOKIE_NAME,
+    value: randomBytes(16).toString('hex'),
+    maxAge: SESSION_TTL_SECONDS,
+  };
 }
 
 function getEncryptionKey(): Buffer {
@@ -367,12 +377,16 @@ export function resolveRequestSession(req: Request): ResolvedSessionContext {
     req.headers.get('x-tenant-user-id')?.trim() ||
     req.headers.get('x-user-id')?.trim();
   const headerTenantId = req.headers.get('x-tenant-id')?.trim();
+  const rawGuestId = cookies[GUEST_WORKSPACE_COOKIE_NAME]?.trim();
+  const validGuestId = isValidGuestWorkspaceId(rawGuestId) ? rawGuestId : undefined;
 
   const workspaceKey = validSession
     ? validSession.workspaceKey
     : headerTenantId || headerUserId
       ? `tenant:${headerTenantId || 'default'}:${headerUserId || 'user'}`
-      : DEFAULT_WORKSPACE_KEY;
+      : validGuestId
+        ? `guest:${validGuestId}`
+        : DEFAULT_WORKSPACE_KEY;
 
   const cookieTokPayload = decryptTokenPayload(cookies[GMAIL_TOKEN_COOKIE_NAME]);
   const cookieTokens =

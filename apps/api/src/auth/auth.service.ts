@@ -33,6 +33,7 @@ import { DEFAULT_WORKSPACE_KEY, StorageService } from '../storage/storage.servic
 import { getSmtpConfig, sendEmailOtpMail } from './mailer';
 
 export const SESSION_COOKIE_NAME = 'jc_session';
+export const GUEST_WORKSPACE_COOKIE_NAME = 'jc_guest_ws';
 export const OAUTH_STATE_COOKIE_NAME = 'jc_oauth_state';
 export const GMAIL_TOKEN_COOKIE_NAME = 'jc_gmail_tok';
 export const OTP_CHALLENGE_COOKIE_NAME = 'jc_otp_challenge';
@@ -45,7 +46,8 @@ const OTP_RATE_WINDOW_MS = 15 * 60 * 1000;
 const OTP_MAX_SENDS_PER_WINDOW = 5;
 const OTP_MAX_VERIFY_ATTEMPTS = 5;
 
-let warnedApiProdFallbackSecret = false;
+const GUEST_WORKSPACE_ID_RE = /^[a-f0-9]{32}$/;
+let ephemeralApiDevAuthSecret: string | null = null;
 
 export class OtpAuthException extends HttpException {
   readonly cookies?: CookieMutation[];
@@ -135,25 +137,28 @@ export function getAuthSecret(): string {
     process.env.NEXTAUTH_SECRET?.trim();
   if (explicit) return explicit;
 
-  const clientSecret =
-    process.env.GOOGLE_CLIENT_SECRET?.trim() ||
-    process.env.GMAIL_CLIENT_SECRET?.trim();
-  if (clientSecret) {
-    return createHash('sha256').update(`jc-session:${clientSecret}`).digest('hex');
-  }
-
   if (
-    !warnedApiProdFallbackSecret &&
-    (process.env.NODE_ENV === 'production' ||
-      process.env.VERCEL_ENV?.trim().toLowerCase() === 'production')
+    process.env.NODE_ENV === 'production' ||
+    process.env.VERCEL_ENV?.trim().toLowerCase() === 'production'
   ) {
-    warnedApiProdFallbackSecret = true;
-    console.warn(
-      '[Auth:api] AUTH_SESSION_SECRET is not set in production; using local fallback key. Set a 32+ char AUTH_SESSION_SECRET.'
+    throw new OtpAuthException(
+      {
+        message:
+          'AUTH_SESSION_SECRET is required in production. Set a 32+ character random secret.',
+        code: 'AUTH_SESSION_SECRET_MISSING',
+      },
+      HttpStatus.INTERNAL_SERVER_ERROR
     );
   }
 
-  return 'jobcraft-local-dev-session-key';
+  if (!ephemeralApiDevAuthSecret) {
+    ephemeralApiDevAuthSecret = randomBytes(32).toString('hex');
+  }
+  return ephemeralApiDevAuthSecret;
+}
+
+export function isValidGuestWorkspaceId(raw?: string): boolean {
+  return Boolean(raw && GUEST_WORKSPACE_ID_RE.test(raw.trim()));
 }
 
 function normalizeEmailAddress(raw?: string): string {
@@ -324,12 +329,16 @@ export function readSessionFromHeaders(
   const headerUserId =
     readHeader('x-tenant-user-id') || readHeader('x-user-id');
   const headerTenantId = readHeader('x-tenant-id');
+  const rawGuestId = cookies[GUEST_WORKSPACE_COOKIE_NAME]?.trim();
+  const validGuestId = isValidGuestWorkspaceId(rawGuestId) ? rawGuestId : undefined;
 
   const workspaceKey = validSession
     ? validSession.workspaceKey
     : headerTenantId || headerUserId
       ? `tenant:${headerTenantId || 'default'}:${headerUserId || 'user'}`
-      : DEFAULT_WORKSPACE_KEY;
+      : validGuestId
+        ? `guest:${validGuestId}`
+        : DEFAULT_WORKSPACE_KEY;
 
   const tokPayload = decryptTokenPayload(cookies[GMAIL_TOKEN_COOKIE_NAME]);
   const cookieTokens =

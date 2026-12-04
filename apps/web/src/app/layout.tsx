@@ -19,19 +19,53 @@ const jetbrainsMono = JetBrains_Mono({
   display: 'swap',
 });
 
+function resolveMetadataBase(): URL {
+  const candidates = [
+    process.env.APP_URL?.trim(),
+    process.env.NEXT_PUBLIC_APP_URL?.trim(),
+    process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim()
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL.trim()}`
+      : undefined,
+    process.env.VERCEL_URL?.trim()
+      ? `https://${process.env.VERCEL_URL.trim()}`
+      : undefined,
+    'https://jobcraft-ats.vercel.app',
+  ];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    try {
+      const normalized = raw.includes('://') ? raw : `https://${raw}`;
+      return new URL(normalized);
+    } catch {
+      // try next candidate
+    }
+  }
+  return new URL('https://jobcraft-ats.vercel.app');
+}
+
+const DEFAULT_TITLE = `${brandConfig.productName} — Job Intake, ATS Alignment & Application Packets`;
+
 export const metadata: Metadata = {
+  metadataBase: resolveMetadataBase(),
   applicationName: brandConfig.productName,
   creator: brandConfig.companyName,
   title: {
-    default: `${brandConfig.productName} — Job Intake, ATS Alignment & Application Packets`,
+    default: DEFAULT_TITLE,
     template: `%s | ${brandConfig.productName}`,
   },
   description: brandConfig.description,
   openGraph: {
-    title: `${brandConfig.productName} — Job Intake, ATS Alignment & Application Packets`,
+    url: '/',
+    locale: 'en_US',
+    title: DEFAULT_TITLE,
     description: brandConfig.description,
     siteName: brandConfig.productName,
     type: 'website',
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: DEFAULT_TITLE,
+    description: brandConfig.description,
   },
 };
 

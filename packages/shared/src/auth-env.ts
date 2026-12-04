@@ -25,7 +25,7 @@ export interface SmtpEnvResult {
 
 export interface AuthSessionSecretStatus {
   configured: boolean;
-  source: 'explicit' | 'derived' | 'dev_fallback';
+  source: 'explicit' | 'dev_fallback';
   weakWarning?: string;
 }
 
@@ -217,20 +217,11 @@ export function resolveAuthSessionSecretStatus(
     };
   }
 
-  const derived =
-    env.GOOGLE_CLIENT_SECRET?.trim() || env.GMAIL_CLIENT_SECRET?.trim() || '';
-  if (derived) {
-    return {
-      configured: true,
-      source: 'derived',
-    };
-  }
-
   return {
     configured: false,
     source: 'dev_fallback',
     weakWarning:
-      'AUTH_SESSION_SECRET is unset; using local development fallback signing key.',
+      'AUTH_SESSION_SECRET is unset; required in production, using ephemeral per-instance key in development.',
   };
 }
 

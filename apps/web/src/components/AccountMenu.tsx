@@ -37,6 +37,22 @@ function getInitials(name?: string, email?: string): string {
   return source.slice(0, 2).toUpperCase();
 }
 
+function isAllowedAvatarUrl(raw?: string): boolean {
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'avatars.githubusercontent.com' ||
+      host === 'googleusercontent.com' ||
+      host.endsWith('.googleusercontent.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function AccountMenu({
   session,
   onSessionChange,
@@ -48,6 +64,12 @@ export function AccountMenu({
   const [open, setOpen] = useState(false);
   const [connectingGmail, setConnectingGmail] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
+  const avatarUrl = session?.user?.avatarUrl;
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [avatarUrl]);
 
   useEffect(() => {
     setOpen(false);
@@ -148,12 +170,13 @@ export function AccountMenu({
           onClick={() => setOpen((prev) => !prev)}
           className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-xs font-medium text-[var(--text-primary)] shadow-xs hover:border-[var(--accent-primary)] sm:gap-2 sm:px-2.5 sm:py-1.5"
         >
-          {user.avatarUrl ? (
+          {user.avatarUrl && !avatarFailed && isAllowedAvatarUrl(user.avatarUrl) ? (
             <Image
               src={user.avatarUrl}
               alt={user.name}
               width={20}
               height={20}
+              onError={() => setAvatarFailed(true)}
               className="h-5 w-5 rounded-full object-cover"
             />
           ) : (

@@ -23,7 +23,9 @@ import {
   evaluateRadarFilters,
   extractSalaryInfo,
   GoogleJobsSearchAdapter,
+  isBlockedHostnameOrIp,
   isJobRemoteBangladeshCompatible,
+  isSafeExternalUrl,
   LinkedInJobsSearchAdapter,
   listJobSearchProviderStatus,
   matchesLocationTag,
@@ -45,6 +47,13 @@ import {
   generateApplicationPacket,
 } from '../apps/web/src/lib/server/applications';
 import { checkEntitlement } from '../apps/web/src/lib/server/entitlements';
+import {
+  fetchUrlMetadata,
+  MAX_URL_REDIRECT_HOPS,
+  type DnsLookupFn,
+} from '../apps/web/src/lib/server/jobs';
+import { JobsService } from '../apps/api/src/jobs/jobs.service';
+import { StorageService } from '../apps/api/src/storage/storage.service';
 import {
   computeCandidateScoreCacheKey,
   computeProfileScoreHash,
@@ -1023,4 +1032,155 @@ test('postedWithinDays filter and PATCH /api/radar/jobs/:id saved bookmark persi
     assert.equal(dupRecords[0]?.packetId, 'pkt-123');
     assert.equal(dupRecords[0]?.saved, true);
   });
+});
+
+test('SSRF URL guard validates DNS resolution and every redirect hop without following unsafe targets', async () => {
+  // 1. Direct IP / hostname & IPv4-mapped IPv6 checks
+  assert.equal(isSafeExternalUrl('http://127.0.0.1:8080/admin').safe, false);
+  assert.equal(isSafeExternalUrl('http://169.254.169.254/latest/meta-data/').safe, false);
+  assert.equal(isSafeExternalUrl('http://[::ffff:127.0.0.1]/').safe, false);
+  assert.equal(isSafeExternalUrl('http://[::ffff:169.254.169.254]/').safe, false);
+  assert.equal(isSafeExternalUrl('http://[fe80::1]/').safe, false);
+  assert.equal(isBlockedHostnameOrIp('192.168.1.10'), true);
+  assert.equal(isBlockedHostnameOrIp('8.8.8.8'), false);
+
+  const publicLookup: DnsLookupFn = async (hostname) => {
+    if (hostname === 'rebind-evil.example') {
+      return [{ address: '127.0.0.1', family: 4 }];
+    }
+    if (hostname === 'internal-hop.example') {
+      return [{ address: '10.0.0.12', family: 4 }];
+    }
+    return [{ address: '93.184.216.34', family: 4 }];
+  };
+
+  // 2. Host resolving via DNS to loopback/private IP is blocked before any fetch call
+  let fetchCount = 0;
+  const blockedDnsOutcome = await fetchUrlMetadata(
+    'https://rebind-evil.example/jobs/1',
+    {
+      lookupImpl: publicLookup,
+      fetchImpl: (async () => {
+        fetchCount += 1;
+        return new Response('should never run', { status: 200 });
+      }) as unknown as typeof fetch,
+    }
+  );
+  assert.equal(blockedDnsOutcome.urlStatus, 'invalid_url');
+  assert.equal(fetchCount, 0);
+
+  // 3. Redirect from public URL -> 169.254.169.254 metadata endpoint is blocked before second fetch
+  fetchCount = 0;
+  const redirectToMetadata = await fetchUrlMetadata(
+    'https://public-board.example/job/1',
+    {
+      lookupImpl: publicLookup,
+      fetchImpl: (async () => {
+        fetchCount += 1;
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'http://169.254.169.254/latest/meta-data/' },
+        });
+      }) as unknown as typeof fetch,
+    }
+  );
+  assert.equal(redirectToMetadata.urlStatus, 'invalid_url');
+  assert.equal(fetchCount, 1);
+
+  // 4. Redirect from public URL -> hostname resolving to private RFC1918 IP is blocked before second fetch
+  fetchCount = 0;
+  const redirectToPrivateDns = await fetchUrlMetadata(
+    'https://public-board.example/job/2',
+    {
+      lookupImpl: publicLookup,
+      fetchImpl: (async () => {
+        fetchCount += 1;
+        return new Response(null, {
+          status: 301,
+          headers: { location: 'https://internal-hop.example/secret' },
+        });
+      }) as unknown as typeof fetch,
+    }
+  );
+  assert.equal(redirectToPrivateDns.urlStatus, 'invalid_url');
+  assert.equal(fetchCount, 1);
+
+  // 5. Valid relative redirect to public page succeeds and returns extracted job copy
+  const longJobHtml = `<!doctype html><html><head><title>Senior TypeScript Engineer — Acme</title></head><body><h1>Senior TypeScript Engineer</h1><p>Requirements: TypeScript, Next.js, NestJS, PostgreSQL, Docker. Build reliable multi-tenant APIs and modern React web applications with strong automated test coverage and clean observability.</p></body></html>`;
+  const validRedirectCalls: string[] = [];
+  const validOutcome = await fetchUrlMetadata(
+    'https://public-board.example/old-path',
+    {
+      lookupImpl: publicLookup,
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        validRedirectCalls.push(url);
+        if (validRedirectCalls.length === 1) {
+          return new Response(null, {
+            status: 302,
+            headers: { location: '/jobs/senior-ts' },
+          });
+        }
+        return new Response(longJobHtml, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }) as unknown as typeof fetch,
+    }
+  );
+  assert.equal(validOutcome.urlStatus, 'ok');
+  assert.deepEqual(validRedirectCalls, [
+    'https://public-board.example/old-path',
+    'https://public-board.example/jobs/senior-ts',
+  ]);
+  assert.ok(validOutcome.extractedText.includes('TypeScript'));
+
+  // 6. Redirect loop exceeding MAX_URL_REDIRECT_HOPS is rejected cleanly
+  let loopCalls = 0;
+  const loopOutcome = await fetchUrlMetadata(
+    'https://public-board.example/loop',
+    {
+      lookupImpl: publicLookup,
+      fetchImpl: (async () => {
+        loopCalls += 1;
+        return new Response(null, {
+          status: 302,
+          headers: { location: `https://public-board.example/loop?n=${loopCalls}` },
+        });
+      }) as unknown as typeof fetch,
+    }
+  );
+  assert.equal(loopOutcome.urlStatus, 'blocked');
+  assert.equal(loopCalls, MAX_URL_REDIRECT_HOPS + 1);
+
+  // 7. NestJS JobsService parity check for redirect SSRF rejection
+  const dir = mkdtempSync(join(tmpdir(), 'jobcraft-api-ssrf-'));
+  const prevApiStore = process.env.API_STORE_FILE_PATH;
+  process.env.API_STORE_FILE_PATH = join(dir, 'api-store.json');
+  try {
+    const jobsService = new JobsService(new StorageService());
+    let apiFetches = 0;
+    const apiRedirectOutcome = await jobsService.fetchUrlMetadata(
+      'https://public-board.example/api-hop',
+      {
+        lookupImpl: publicLookup,
+        fetchImpl: (async () => {
+          apiFetches += 1;
+          return new Response(null, {
+            status: 307,
+            headers: { location: 'http://127.0.0.1:4000/internal' },
+          });
+        }) as unknown as typeof fetch,
+      }
+    );
+    assert.equal(apiRedirectOutcome.urlStatus, 'invalid_url');
+    assert.equal(apiFetches, 1);
+  } finally {
+    if (prevApiStore === undefined) {
+      delete process.env.API_STORE_FILE_PATH;
+    } else {
+      process.env.API_STORE_FILE_PATH = prevApiStore;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

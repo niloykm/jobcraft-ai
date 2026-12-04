@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createServer, type Socket } from 'node:net';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -17,7 +25,9 @@ import {
 } from '@jobcraft/shared';
 import {
   createGoogleAuthStart,
+  getAuthSecret,
   GmailApiError,
+  GUEST_WORKSPACE_COOKIE_NAME,
   handleGoogleOAuthCallback,
   resolveRequestSession,
   sendEmailOtpChallenge,
@@ -29,8 +39,16 @@ import {
   loadMonorepoRootEnv,
   parseEnvContent,
 } from '../apps/web/src/lib/server/env';
-import { saveEmailOtpChallenge } from '../apps/web/src/lib/server/store';
-import { AuthService, OtpAuthException } from '../apps/api/src/auth/auth.service';
+import {
+  getStoredJobs,
+  saveEmailOtpChallenge,
+  saveStoredJob,
+} from '../apps/web/src/lib/server/store';
+import {
+  AuthService,
+  getAuthSecret as getApiAuthSecret,
+  OtpAuthException,
+} from '../apps/api/src/auth/auth.service';
 import { StorageService } from '../apps/api/src/storage/storage.service';
 
 interface StoreDataSnapshotForTest {
@@ -915,6 +933,7 @@ test('NestJS AuthService maintains parity for env status, PKCE/CSRF, OTP lifecyc
         API_STORE_FILE_PATH: apiStorePath,
         GOOGLE_CLIENT_ID: 'api-client-id',
         GOOGLE_CLIENT_SECRET: 'api-client-secret',
+        AUTH_SESSION_SECRET: 'api-prod-test-session-secret-32-chars',
         NODE_ENV: 'production',
         VERCEL_ENV: 'production',
       },
@@ -1181,7 +1200,7 @@ test('cross-instance serverless OTP/OAuth replay guards, OAuth network resilienc
       }
     );
 
-    // 4. NestJS proxy header redirectUri derivation
+        // 4. NestJS proxy header redirectUri derivation
     await withEnv(
       {
         API_STORE_FILE_PATH: join(dir, 'api-proxy-store.json'),
@@ -1200,6 +1219,123 @@ test('cross-instance serverless OTP/OAuth replay guards, OAuth network resilienc
           cfg.redirectUri,
           'https://api.example.com/api/auth/google/callback'
         );
+      }
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('session secret fails explicitly in production when unset and guest sessions isolate /tmp workspace files', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jobcraft-secret-isolation-'));
+  const storePath = join(dir, 'store.json');
+
+  try {
+    // 1. Production throws explicitly when AUTH_SESSION_SECRET is missing (even if GOOGLE_CLIENT_SECRET exists)
+    await withEnv(
+      {
+        STORE_FILE_PATH: storePath,
+        NODE_ENV: 'production',
+        VERCEL_ENV: 'production',
+        GOOGLE_CLIENT_ID: 'prod-client-id',
+        GOOGLE_CLIENT_SECRET: 'prod-client-secret',
+      },
+      () => {
+        assert.throws(
+          () => getAuthSecret(),
+          (err: unknown) =>
+            err instanceof GmailApiError &&
+            err.statusCode === 500 &&
+            err.code === 'AUTH_SESSION_SECRET_MISSING'
+        );
+        assert.throws(
+          () => createGoogleAuthStart({ requestOrigin: 'https://jobcraft-ats.vercel.app' }),
+          (err: unknown) =>
+            err instanceof GmailApiError &&
+            err.statusCode === 500 &&
+            err.code === 'AUTH_SESSION_SECRET_MISSING'
+        );
+        assert.throws(
+          () => getApiAuthSecret(),
+          (err: unknown) =>
+            err instanceof OtpAuthException && err.getStatus() === 500
+        );
+      }
+    );
+
+    // 2. Non-production generates high-entropy ephemeral secret (never hardcoded literal)
+    await withEnv(
+      {
+        STORE_FILE_PATH: storePath,
+        NODE_ENV: 'development',
+      },
+      () => {
+        const webSecret = getAuthSecret();
+        const apiSecret = getApiAuthSecret();
+        assert.notEqual(webSecret, 'jobcraft-local-dev-session-key');
+        assert.notEqual(apiSecret, 'jobcraft-local-dev-session-key');
+        assert.ok(webSecret.length >= 32);
+        assert.ok(apiSecret.length >= 32);
+      }
+    );
+
+    // 3. Anonymous guest sessions isolate /tmp workspace files per cookie
+    await withEnv(
+      {
+        STORE_FILE_PATH: storePath,
+        NODE_ENV: 'development',
+      },
+      () => {
+        const guestA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+        const guestB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+        const sessionA = resolveRequestSession(
+          new Request('http://localhost:3000/api/jobs', {
+            headers: { cookie: `${GUEST_WORKSPACE_COOKIE_NAME}=${guestA}` },
+          })
+        );
+        const sessionB = resolveRequestSession(
+          new Request('http://localhost:3000/api/jobs', {
+            headers: { cookie: `${GUEST_WORKSPACE_COOKIE_NAME}=${guestB}` },
+          })
+        );
+        const invalidGuestSession = resolveRequestSession(
+          new Request('http://localhost:3000/api/jobs', {
+            headers: { cookie: `${GUEST_WORKSPACE_COOKIE_NAME}=../etc/passwd` },
+          })
+        );
+
+        assert.equal(sessionA.workspaceKey, `guest:${guestA}`);
+        assert.equal(sessionB.workspaceKey, `guest:${guestB}`);
+        assert.equal(invalidGuestSession.workspaceKey, 'default');
+
+        saveStoredJob(
+          {
+            id: 'job-guest-a',
+            createdAt: new Date().toISOString(),
+            platform: 'pasted',
+            urlStatus: 'not_provided',
+            title: 'Guest A Role',
+            company: 'Alpha Corp',
+            location: 'Remote',
+            workMode: 'remote',
+            requiredSkills: ['TypeScript'],
+            niceToHaveSkills: [],
+            responsibilities: [],
+            rawText: 'Guest A TypeScript role description.',
+            extractionMode: 'deterministic',
+          },
+          sessionA.workspaceKey
+        );
+
+        assert.equal(getStoredJobs(sessionA.workspaceKey).length, 1);
+        assert.equal(getStoredJobs(sessionB.workspaceKey).length, 0);
+
+        const hashA = createHash('sha256')
+          .update(sessionA.workspaceKey)
+          .digest('hex');
+        const isolatedFileA = join(`${storePath}.workspaces`, `${hashA}.json`);
+        assert.equal(existsSync(isolatedFileA), true);
       }
     );
   } finally {

@@ -220,7 +220,24 @@ export interface SafeUrlCheckResult {
   parsed?: URL;
 }
 
-function isBlockedHostnameOrIp(hostname: string): boolean {
+function isBlockedIpv4(a: number, b: number, c: number, d: number): boolean {
+  if (
+    [a, b, c, d].some((n) => !Number.isInteger(n) || n < 0 || n > 255)
+  ) {
+    return true;
+  }
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
+  if (a === 169 && b === 254) return true; // Link-local / cloud metadata 169.254.0.0/16
+  if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918 172.16.0.0/12
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // 192.0.0.0/24 & TEST-NET-1
+  if (a === 192 && b === 168) return true; // RFC1918 192.168.0.0/16
+  if (a === 198 && (b === 18 || b === 19)) return true; // Benchmarking 198.18.0.0/15
+  if (a >= 224) return true; // Multicast & reserved 224.0.0.0/4+
+  return false;
+}
+
+export function isBlockedHostnameOrIp(hostname: string): boolean {
   const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (!lower) return true;
 
@@ -229,24 +246,46 @@ function isBlockedHostnameOrIp(hostname: string): boolean {
     lower === 'ip6-localhost' ||
     lower === '0.0.0.0' ||
     lower === '::' ||
+    lower === '0:0:0:0:0:0:0:0' ||
     lower === '::1' ||
+    lower === '0:0:0:0:0:0:0:1' ||
     lower.endsWith('.local') ||
     lower.endsWith('.internal') ||
     lower.endsWith('.localhost') ||
-    lower === 'metadata.google.internal'
+    lower === 'metadata.google.internal' ||
+    lower === 'metadata'
   ) {
     return true;
   }
 
-  // IPv6 link-local / unique-local ranges
+  // IPv4-mapped IPv6 in WHATWG URL hex-canonical form (e.g. ::ffff:7f00:1)
+  const mappedHexMatch = lower.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (mappedHexMatch) {
+    const hi = Number.parseInt(mappedHexMatch[1]!, 16);
+    const lo = Number.parseInt(mappedHexMatch[2]!, 16);
+    if (isBlockedIpv4(hi >> 8, hi & 0xff, lo >> 8, lo & 0xff)) {
+      return true;
+    }
+  }
+
+  // IPv4-mapped IPv6 in dotted-quad form (e.g. ::ffff:127.0.0.1)
+  const mappedDottedMatch = lower.match(
+    /^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
+  );
+  if (mappedDottedMatch) {
+    return isBlockedIpv4(
+      Number(mappedDottedMatch[1]),
+      Number(mappedDottedMatch[2]),
+      Number(mappedDottedMatch[3]),
+      Number(mappedDottedMatch[4])
+    );
+  }
+
+  // IPv6 link-local (fe80::/10), unique-local (fc00::/7), multicast (ff00::/8)
   if (
-    lower.startsWith('fe80:') ||
-    lower.startsWith('fc') ||
-    lower.startsWith('fd') ||
-    lower.startsWith('::ffff:127.') ||
-    lower.startsWith('::ffff:10.') ||
-    lower.startsWith('::ffff:192.168.') ||
-    lower.startsWith('::ffff:169.254.')
+    /^fe[89ab][0-9a-f]:/i.test(lower) ||
+    /^f[cd][0-9a-f]{2}:/i.test(lower) ||
+    /^ff[0-9a-f]{2}:/i.test(lower)
   ) {
     return true;
   }
@@ -254,13 +293,12 @@ function isBlockedHostnameOrIp(hostname: string): boolean {
   // IPv4 dotted-quad check
   const ipv4Match = lower.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (ipv4Match) {
-    const a = Number(ipv4Match[1]);
-    const b = Number(ipv4Match[2]);
-    if (a === 127 || a === 10 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
+    return isBlockedIpv4(
+      Number(ipv4Match[1]),
+      Number(ipv4Match[2]),
+      Number(ipv4Match[3]),
+      Number(ipv4Match[4])
+    );
   }
 
   return false;

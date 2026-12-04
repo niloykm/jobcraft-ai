@@ -1,5 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
-import { dirname } from 'path';
+import { createHash, randomUUID } from 'crypto';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'fs';
+import { dirname, join } from 'path';
 import {
   DEFAULT_RADAR_PREFERENCES,
   normalizeRadarPreferences,
@@ -74,6 +81,28 @@ function getStorePath(): string {
   return process.env.STORE_FILE_PATH?.trim() || '/tmp/jobcraft-ats-store.json';
 }
 
+function getWorkspaceDirPath(storePath: string): string {
+  return `${storePath}.workspaces`;
+}
+
+function getWorkspaceFilePath(storePath: string, workspaceKey: string): string {
+  const digest = createHash('sha256').update(workspaceKey).digest('hex');
+  return join(getWorkspaceDirPath(storePath), `${digest}.json`);
+}
+
+function atomicWriteJson(filePath: string, data: unknown): void {
+  const dir = dirname(filePath);
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  const tmpPath = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+  writeFileSync(tmpPath, JSON.stringify(data, null, 2), {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  renameSync(tmpPath, filePath);
+}
+
 function emptyWorkspace(): WorkspaceData {
   return {
     profile: null,
@@ -86,6 +115,24 @@ function emptyWorkspace(): WorkspaceData {
     radarNotifications: [],
     lastRadarScan: null,
     usageEvents: [],
+  };
+}
+
+function normalizeWorkspaceData(ws?: Partial<WorkspaceData> | null): WorkspaceData {
+  if (!ws || typeof ws !== 'object') return emptyWorkspace();
+  return {
+    profile: ws.profile ?? null,
+    jobs: Array.isArray(ws.jobs) ? ws.jobs : [],
+    applications: Array.isArray(ws.applications) ? ws.applications : [],
+    gmailTokens: ws.gmailTokens ?? null,
+    radarPreferences: ws.radarPreferences ?? null,
+    radarJobs: Array.isArray(ws.radarJobs) ? ws.radarJobs : [],
+    radarQueue: Array.isArray(ws.radarQueue) ? ws.radarQueue : [],
+    radarNotifications: Array.isArray(ws.radarNotifications)
+      ? ws.radarNotifications
+      : [],
+    lastRadarScan: ws.lastRadarScan ?? null,
+    usageEvents: Array.isArray(ws.usageEvents) ? ws.usageEvents : [],
   };
 }
 
@@ -102,6 +149,18 @@ function emptyStore(): StoreData {
 
 let lastLoadedStorePath: string | null = null;
 let memoryStore: StoreData = emptyStore();
+const workspaceMemoryCache = new Map<string, WorkspaceData>();
+let warnedDatabaseUrlUnused = false;
+
+function maybeWarnDatabaseUrl(): void {
+  if (warnedDatabaseUrlUnused) return;
+  if (process.env.DATABASE_URL?.trim()) {
+    warnedDatabaseUrlUnused = true;
+    console.info(
+      '[Store:web] DATABASE_URL is configured; using isolated per-session JSON file persistence by default. Wire prisma/schema.example.prisma via registerWorkspaceRepository() for durable PostgreSQL storage.'
+    );
+  }
+}
 
 function sanitizeWorkspaceKey(raw?: string): string {
   const cleaned = raw?.trim();
@@ -117,20 +176,7 @@ function normalizeStore(parsed: Partial<StoreData>): StoreData {
       if (!ws || typeof ws !== 'object') continue;
       const targetKey = key === 'demo' ? DEFAULT_WORKSPACE_KEY : key;
       if (key === 'demo' && workspaces[DEFAULT_WORKSPACE_KEY]) continue;
-      workspaces[targetKey] = {
-        profile: ws.profile ?? null,
-        jobs: Array.isArray(ws.jobs) ? ws.jobs : [],
-        applications: Array.isArray(ws.applications) ? ws.applications : [],
-        gmailTokens: ws.gmailTokens ?? null,
-        radarPreferences: ws.radarPreferences ?? null,
-        radarJobs: Array.isArray(ws.radarJobs) ? ws.radarJobs : [],
-        radarQueue: Array.isArray(ws.radarQueue) ? ws.radarQueue : [],
-        radarNotifications: Array.isArray(ws.radarNotifications)
-          ? ws.radarNotifications
-          : [],
-        lastRadarScan: ws.lastRadarScan ?? null,
-        usageEvents: Array.isArray(ws.usageEvents) ? ws.usageEvents : [],
-      };
+      workspaces[targetKey] = normalizeWorkspaceData(ws);
     }
   }
 
@@ -164,12 +210,18 @@ function normalizeStore(parsed: Partial<StoreData>): StoreData {
   };
 }
 
-function readStore(): StoreData {
-  const storePath = getStorePath();
+function syncStorePath(storePath: string): void {
   if (storePath !== lastLoadedStorePath) {
     memoryStore = emptyStore();
+    workspaceMemoryCache.clear();
     lastLoadedStorePath = storePath;
   }
+}
+
+function readStore(): StoreData {
+  maybeWarnDatabaseUrl();
+  const storePath = getStorePath();
+  syncStorePath(storePath);
   try {
     if (!existsSync(storePath)) return memoryStore;
     const raw = readFileSync(storePath, 'utf8');
@@ -183,20 +235,53 @@ function readStore(): StoreData {
 
 function writeStore(next: StoreData): void {
   const storePath = getStorePath();
-  lastLoadedStorePath = storePath;
+  syncStorePath(storePath);
   memoryStore = next;
   try {
-    const dir = dirname(storePath);
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    writeFileSync(storePath, JSON.stringify(next, null, 2), 'utf8');
+    atomicWriteJson(storePath, next);
   } catch {
     // keep in-memory store if /tmp write is unavailable
   }
 }
 
-function getWorkspace(store: StoreData, workspaceKey?: string): WorkspaceData {
+function readWorkspace(workspaceKey?: string): WorkspaceData {
+  maybeWarnDatabaseUrl();
   const key = sanitizeWorkspaceKey(workspaceKey);
-  return store.workspaces?.[key] ?? emptyWorkspace();
+  const storePath = getStorePath();
+  syncStorePath(storePath);
+  const wsPath = getWorkspaceFilePath(storePath, key);
+
+  try {
+    if (existsSync(wsPath)) {
+      const raw = readFileSync(wsPath, 'utf8');
+      const normalized = normalizeWorkspaceData(
+        JSON.parse(raw) as Partial<WorkspaceData>
+      );
+      workspaceMemoryCache.set(key, normalized);
+      return normalized;
+    }
+  } catch {
+    const cached = workspaceMemoryCache.get(key);
+    if (cached) return cached;
+  }
+
+  const cached = workspaceMemoryCache.get(key);
+  if (cached) return cached;
+
+  // Fallback to legacy root store entry if present
+  const rootStore = readStore();
+  const legacy = rootStore.workspaces?.[key];
+  if (legacy) {
+    const normalized = normalizeWorkspaceData(legacy);
+    workspaceMemoryCache.set(key, normalized);
+    return normalized;
+  }
+
+  return emptyWorkspace();
+}
+
+function getWorkspace(_store: StoreData, workspaceKey?: string): WorkspaceData {
+  return readWorkspace(workspaceKey);
 }
 
 function updateWorkspace(
@@ -204,16 +289,16 @@ function updateWorkspace(
   updater: (ws: WorkspaceData) => WorkspaceData
 ): WorkspaceData {
   const key = sanitizeWorkspaceKey(workspaceKey);
-  const store = readStore();
-  const current = getWorkspace(store, key);
-  const updated = updater(current);
-  writeStore({
-    ...store,
-    workspaces: {
-      ...(store.workspaces ?? {}),
-      [key]: updated,
-    },
-  });
+  const storePath = getStorePath();
+  syncStorePath(storePath);
+  const current = readWorkspace(key);
+  const updated = normalizeWorkspaceData(updater(current));
+  workspaceMemoryCache.set(key, updated);
+  try {
+    atomicWriteJson(getWorkspaceFilePath(storePath, key), updated);
+  } catch {
+    // keep in-memory workspace cache if /tmp write is unavailable
+  }
   return updated;
 }
 

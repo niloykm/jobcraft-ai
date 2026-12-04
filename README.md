@@ -111,11 +111,12 @@ pnpm dev:web   # Next.js Web on http://localhost:3000
 | `GOOGLE_CLIENT_ID` / `SECRET` / `REDIRECT_URI` | *(unset)* / `http://localhost:3000/api/auth/google/callback` | Unified Google Sign-In (`openid email profile`) + Gmail Drafts (`gmail.compose`) with PDF resume attachment |
 | `SMTP_HOST` / `PORT` / `USER` / `PASS` / `MAIL_FROM` | *(unset)* / `587` | SMTP provider credentials for Email OTP verification codes (`POST /api/auth/otp/send` & `/verify`); localhost shows a local code fallback when unset |
 | `SMTP_SECURE` | *(derived from port)* | Optional `true`/`false` TLS override (`true` on port `465`, `false` for STARTTLS) |
-| `AUTH_SESSION_SECRET` / `APP_URL` | *(local dev key)* / `http://localhost:3000` | HMAC/AES secret for signed HttpOnly session cookies, OTP challenge tokens & encrypted OAuth token cookies |
+| `AUTH_SESSION_SECRET` / `APP_URL` | *(required in prod)* / `http://localhost:3000` | HMAC/AES secret for signed HttpOnly session cookies, OTP challenge tokens & encrypted OAuth token cookies (ephemeral CSPRNG key in non-prod dev; fails explicitly in production if unset) |
 | `GMAIL_CLIENT_ID` / `SECRET` / `REFRESH_TOKEN` | *(unset)* | Optional legacy static OAuth2 credentials for server-side Gmail drafts |
 | `NEXT_PUBLIC_API_URL` | *(unset)* | Empty for Next.js `/api/*` routes, or `http://localhost:4000` for NestJS |
 | `API_PORT` / `CORS_ORIGIN` | `4000` / `http://localhost:3000` | NestJS port and allowed CORS origin(s) |
-| `STORE_FILE_PATH` | `/tmp/jobcraft-ats-store.json` | Optional file store path override for Next.js standalone mode |
+| `STORE_FILE_PATH` | `/tmp/jobcraft-ats-store.json` | Optional JSON store path override; per-user/session workspaces isolate into `<STORE_FILE_PATH>.workspaces/<sha256>.json` |
+| `DATABASE_URL` | *(unset)* | PostgreSQL connection URL when wiring `prisma/schema.example.prisma` via `registerWorkspaceRepository()` |
 
 ## Buyer Handover Guide
 
@@ -138,9 +139,9 @@ Set `ENTITLEMENT_FREE_PACKET_LIMIT` / `ENTITLEMENT_FREE_RADAR_LIMIT` to enforce 
 **Option B — Pluggable `BillingAdapter` / SDK Integration (Stripe, Paddle, Clerk, Auth0, Supabase):**
 Call `registerBillingAdapter({ checkAllowance, recordUsage })` (or `registerPaywallHook(...)`) in startup/server config. When `allowed` is `false` (`code: 'AUTH_REQUIRED' | 'ENTITLEMENT_REQUIRED'`), the API returns HTTP `401` or `402` and the frontend renders `<EntitlementNotice>` (`apps/web/src/components/EntitlementNotice.tsx`) with sign-in modal trigger or your `upgradeUrl`.
 
-### 3. Swapping File Storage for PostgreSQL (`WorkspaceRepository` + Prisma)
-Currently, standalone Next.js routes persist state per workspace (`default`, `google:<sub>`, or `email:<address>`) through `WorkspaceRepository` ([packages/shared/src/repository.ts](packages/shared/src/repository.ts)), backed by [apps/web/src/lib/server/store.ts](apps/web/src/lib/server/store.ts) and [apps/api/src/storage/storage.service.ts](apps/api/src/storage/storage.service.ts). Before multi-tenant production launch:
-- Start from the included relational blueprint at [prisma/schema.example.prisma](prisma/schema.example.prisma) (`Workspace`, `CandidateProfileRecord`, `JobPostRecord`, `ApplicationPacketRecord`, `RadarJobEntity`, `UsageEventRecord`, `OAuthStateToken`, `EmailOtpChallenge`).
+### 3. Per-Session `/tmp` Isolation & Swapping File Storage for PostgreSQL (`WorkspaceRepository` + Prisma)
+Standalone Next.js routes persist state strictly per authenticated user (`google:<sub>`, `email:<address>`), tenant header (`tenant:<tenantId>:<userId>`), or isolated anonymous HttpOnly guest session cookie (`jc_guest_ws` -> `guest:<id>`) through `WorkspaceRepository` ([packages/shared/src/repository.ts](packages/shared/src/repository.ts)), backed by [apps/web/src/lib/server/store.ts](apps/web/src/lib/server/store.ts) and [apps/api/src/storage/storage.service.ts](apps/api/src/storage/storage.service.ts). Each workspace writes atomically to its own hashed file under `<STORE_FILE_PATH>.workspaces/<sha256>.json` (`0700` directory, `0600` file mode), preventing cross-session data leakage while keeping `/tmp` storage ephemeral across serverless cold starts. Before multi-tenant production launch:
+- Start from the included relational blueprint at [prisma/schema.example.prisma](prisma/schema.example.prisma) (`Workspace`, `CandidateProfile`, `JobPost`, `ApplicationPacket`, `RadarJob`, `RadarQueueItem`, `RadarNotification`, `GmailCredential`, `EmailOtpChallenge`, `UsageEvent`) and set `DATABASE_URL`.
 - Implement `WorkspaceRepository` with Prisma/PostgreSQL and register it once at startup via `registerWorkspaceRepository(prismaRepo)` (Next.js) or override the `WORKSPACE_REPOSITORY` NestJS provider token.
 
 ### 4. Grounding Diff Inspector, Custom Portal Q&A & Follow-Up Automation

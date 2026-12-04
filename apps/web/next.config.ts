@@ -7,7 +7,11 @@ const nextConfig: NextConfig = {
   transpilePackages: ['@jobcraft/shared'],
   serverExternalPackages: ['unpdf', 'nodemailer'],
   images: {
-    unoptimized: true,
+    formats: ['image/avif', 'image/webp'],
+    remotePatterns: [
+      { protocol: 'https', hostname: '**.googleusercontent.com' },
+      { protocol: 'https', hostname: 'avatars.githubusercontent.com' },
+    ],
   },
 };
 
